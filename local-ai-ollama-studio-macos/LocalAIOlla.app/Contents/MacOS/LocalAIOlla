@@ -1,0 +1,20 @@
+#!/bin/bash
+set -euo pipefail
+
+# LocalAIOlla bootstrap launcher: compiles native Swift binary on first launch if not yet built.
+CONTENTS_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+SOURCES_DIR="$CONTENTS_DIR/Resources/Sources"
+BIN_PATH="$CONTENTS_DIR/MacOS/LocalAIOlla"
+CACHE_BIN="/tmp/LocalAIOlla-native-bin"
+
+if [[ ! -x "$CACHE_BIN" ]]; then
+  ARCH="$(uname -m)"
+  TARGET="${ARCH}-apple-macos14.0"
+  xcrun swiftc -swift-version 5 -O -whole-module-optimization \
+    -target "$TARGET" \
+    -framework AppKit -framework Foundation -framework ImageIO -framework UniformTypeIdentifiers \
+    "$SOURCES_DIR"/*.swift \
+    -o "$CACHE_BIN"
+fi
+
+exec "$CACHE_BIN" "$@"
