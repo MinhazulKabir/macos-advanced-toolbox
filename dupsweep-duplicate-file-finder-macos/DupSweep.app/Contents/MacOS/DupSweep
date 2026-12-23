@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+APP_MACOS_DIR="$(cd "$(dirname "$0")" && pwd)"
+APP_CONTENTS="$(cd "$APP_MACOS_DIR/.." && pwd)"
+SRC_DIR="$APP_CONTENTS/Resources/Sources"
+CACHE_DIR="$HOME/Library/Caches/DupSweep"
+mkdir -p "$CACHE_DIR"
+
+BIN_PATH="$APP_MACOS_DIR/DupSweepBin"
+if [[ ! -w "$APP_MACOS_DIR" ]]; then
+    BIN_PATH="$CACHE_DIR/DupSweepBin"
+fi
+HASH_FILE="$CACHE_DIR/sources.sha256"
+
+CURRENT_HASH="$(cat "$SRC_DIR"/*.swift | shasum -a 256 | awk '{print $1}')"
+STORED_HASH=""
+if [[ -f "$HASH_FILE" ]]; then
+    STORED_HASH="$(cat "$HASH_FILE" 2>/dev/null || true)"
+fi
+
+if [[ ! -x "$BIN_PATH" || "$CURRENT_HASH" != "$STORED_HASH" ]]; then
+    if ! command -v swiftc >/dev/null 2>&1; then
+        osascript -e 'display dialog "DupSweep requires Apple Command Line Tools (swiftc) to compile natively on first run. Run xcode-select --install in Terminal, or run DupSweep.command." buttons {"OK"} default button "OK" with icon stop with title "DupSweep"' >/dev/null 2>&1 || true
+        exit 1
+    fi
+    TMP_BIN="$CACHE_DIR/DupSweepBin.tmp.$$"
+    swiftc -O -whole-module-optimization \
+        -framework AppKit \
+        -framework ImageIO \
+        -framework UniformTypeIdentifiers -framework PDFKit -framework QuickLookUI \
+        "$SRC_DIR"/*.swift \
+        -o "$TMP_BIN"
+    chmod +x "$TMP_BIN"
+    mv -f "$TMP_BIN" "$BIN_PATH"
+    printf '%s' "$CURRENT_HASH" > "$HASH_FILE"
+fi
+
+exec "$BIN_PATH" "$@"
