@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
+APP_DIR="$(cd "$SELF_DIR/../.." && pwd)"
+SRC_DIR="$APP_DIR/Contents/Resources/Sources"
+ENTITLEMENTS="$APP_DIR/Contents/Resources/MacVBox.entitlements"
+BIN_PATH="$SELF_DIR/MacVBox"
+
+if file "$BIN_PATH" | grep -q "Mach-O"; then
+    exec "$BIN_PATH" "$@"
+fi
+
+if ! command -v swiftc >/dev/null 2>&1; then
+    osascript -e 'display dialog "Xcode Command Line Tools are required to compile MacVBox.\nRun: xcode-select --install" buttons {"OK"} default button "OK" with icon stop' >/dev/null 2>&1 || true
+    exit 1
+fi
+
+TMP_DIR="$(mktemp -d /tmp/macvbox_build.XXXXXX)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+SWIFT_FILES=(
+    "$SRC_DIR/Models.swift"
+    "$SRC_DIR/ModernUI.swift"
+    "$SRC_DIR/Storage.swift"
+    "$SRC_DIR/AppleVZBackend.swift"
+    "$SRC_DIR/QEMUBackend.swift"
+    "$SRC_DIR/VMManager.swift"
+    "$SRC_DIR/Dialogs.swift"
+    "$SRC_DIR/MainWindow.swift"
+    "$SRC_DIR/MainWindowActions.swift"
+    "$SRC_DIR/main.swift"
+)
+
+ARCH="$(uname -m)"
+if [ "$ARCH" = "arm64" ]; then
+    TARGET="arm64-apple-macos14.0"
+else
+    TARGET="x86_64-apple-macos14.0"
+fi
+
+xcrun swiftc -swift-version 5 -O -whole-module-optimization -target "$TARGET" \
+    -framework AppKit -framework Foundation -framework ImageIO -framework UniformTypeIdentifiers -framework Virtualization \
+    "${SWIFT_FILES[@]}" -o "$TMP_DIR/MacVBox"
+
+mv "$TMP_DIR/MacVBox" "$BIN_PATH"
+chmod 755 "$BIN_PATH"
+codesign --force --deep --entitlements "$ENTITLEMENTS" --sign - "$APP_DIR" >/dev/null 2>&1 || true
+exec "$BIN_PATH" "$@"
