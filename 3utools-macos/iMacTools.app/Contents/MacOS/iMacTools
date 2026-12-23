@@ -1,0 +1,48 @@
+#!/bin/bash
+set -euo pipefail
+
+APP_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+SRC_DIR="$APP_DIR/Resources/Sources"
+BIN_PATH="$APP_DIR/MacOS/iMacTools"
+CACHE_DIR="$HOME/Library/Caches/com.imactools.idevicemanager"
+CACHE_BIN="$CACHE_DIR/iMacTools"
+ARCH="$(uname -m)"
+
+if ! command -v swiftc >/dev/null 2>&1; then
+    osascript -e 'display dialog "Apple Command Line Tools (swiftc) are required on first launch. Run: xcode-select --install" buttons {"OK"} default button "OK" with icon caution with title "iMacTools"'
+    exit 1
+fi
+
+mkdir -p "$CACHE_DIR"
+TMP_BIN="$CACHE_DIR/iMacTools_build_${ARCH}_$$"
+ERR_LOG="$CACHE_DIR/build_error.log"
+
+if ! swiftc -O -suppress-warnings \
+    -target "${ARCH}-apple-macos14.0" \
+    "$SRC_DIR/Models.swift" \
+    "$SRC_DIR/ModernUI.swift" \
+    "$SRC_DIR/Storage.swift" \
+    "$SRC_DIR/DeviceBridge.swift" \
+    "$SRC_DIR/MainWindow.swift" \
+    "$SRC_DIR/MainWindowActions.swift" \
+    "$SRC_DIR/main.swift" \
+    -framework AppKit -framework Foundation -framework ImageIO -framework Security -framework UniformTypeIdentifiers \
+    -o "$TMP_BIN" 2>"$ERR_LOG"; then
+    MSG="$(head -c 300 "$ERR_LOG" | tr '"' "'")"
+    osascript -e "display dialog \"iMacTools could not compile on first launch:\n${MSG}\" buttons {\"OK\"} default button \"OK\" with icon stop with title \"iMacTools\""
+    exit 1
+fi
+
+chmod 755 "$TMP_BIN"
+codesign --force --sign - "$TMP_BIN" >/dev/null 2>&1 || true
+
+# Try in-place install if bundle is writable; otherwise run safely from user cache (handles macOS App Translocation)
+if [ -w "$APP_DIR/MacOS" ]; then
+    mv -f "$TMP_BIN" "$BIN_PATH"
+    xattr -cr "$APP_DIR/.." >/dev/null 2>&1 || true
+    codesign --force --sign - "$APP_DIR/.." >/dev/null 2>&1 || true
+    exec "$BIN_PATH" "$@"
+else
+    mv -f "$TMP_BIN" "$CACHE_BIN"
+    exec "$CACHE_BIN" "$@"
+fi
