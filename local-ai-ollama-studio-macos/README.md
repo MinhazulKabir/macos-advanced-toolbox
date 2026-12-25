@@ -48,7 +48,11 @@ chmod +x LocalAIOlla.command
 
 ## Complete Uninstall (Zero Leftovers)
 
+Quit LocalAIOlla first, then run from this folder (`-u` and `uninstall` also work):
+
 ```bash
 cd local-ai-ollama-studio-macos
-./LocalAIOlla.command --uninstall
+bash LocalAIOlla.command --uninstall
 ```
+
+This stops running processes, unregisters the app from LaunchServices, deletes `/Applications/LocalAIOlla.app` (and `~/Applications/LocalAIOlla.app` if present), and clears Application Support data, caches, preferences, saved state, HTTP/WebKit storage, logs, crash reports and temp/lock files.

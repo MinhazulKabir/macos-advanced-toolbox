@@ -9,26 +9,44 @@ SRC_APP="$SCRIPT_DIR/${APP_NAME}.app"
 DEST_APP="/Applications/${APP_NAME}.app"
 SOURCES_DIR="$SRC_APP/Contents/Resources/Sources"
 
-if [[ "${1:-}" == "--uninstall" ]]; then
+if [[ "${1:-}" == "--uninstall" || "${1:-}" == "-u" || "${1:-}" == "uninstall" ]]; then
   echo "╔════════════════════════════════════════════════════════╗"
   echo "║    ${APP_NAME} v${APP_VERSION} — Complete Zero-Trace Uninstaller    ║"
   echo "╚════════════════════════════════════════════════════════╝"
   echo ""
   echo "→ Stopping any running ${APP_NAME} instance..."
+  osascript -e "tell application \"${APP_NAME}\" to quit" >/dev/null 2>&1 || true
   pkill -x "${APP_NAME}" 2>/dev/null || true
   sleep 0.5
+  pkill -9 -x "${APP_NAME}" 2>/dev/null || true
 
-  echo "→ Removing ${DEST_APP}..."
-  if [[ -d "$DEST_APP" ]]; then
-    rm -rf "$DEST_APP" 2>/dev/null || sudo rm -rf "$DEST_APP"
+  LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+  if [[ -x "$LSREG" ]]; then
+    "$LSREG" -u "$DEST_APP" >/dev/null 2>&1 || true
+    "$LSREG" -u "$HOME/Applications/${APP_NAME}.app" >/dev/null 2>&1 || true
   fi
 
-  echo "→ Cleaning Application Support, Caches, Preferences & Lockfiles..."
-  rm -rf "$HOME/Library/Application Support/${APP_NAME}"
-  rm -rf "$HOME/Library/Caches/${BUNDLE_ID}"
-  rm -rf "$HOME/Library/Preferences/${BUNDLE_ID}.plist"
-  rm -rf "$HOME/Library/Saved Application State/${BUNDLE_ID}.savedState"
-  rm -rf "/tmp/${BUNDLE_ID}.lock" "/tmp/LocalAIOlla-native-bin" "/tmp/localaiolla-ollama.log"
+  echo "→ Removing ${APP_NAME}.app..."
+  for target in "$DEST_APP" "$HOME/Applications/${APP_NAME}.app"; do
+    if [[ -d "$target" ]]; then
+      rm -rf "$target" 2>/dev/null || sudo rm -rf "$target"
+    fi
+  done
+
+  echo "→ Cleaning Application Support, Caches, Preferences, WebKit, Logs & Lockfiles..."
+  rm -rf "$HOME/Library/Application Support/${APP_NAME}" \
+         "$HOME/Library/Application Support/${BUNDLE_ID}" \
+         "$HOME/Library/Caches/${BUNDLE_ID}" \
+         "$HOME/Library/Caches/${APP_NAME}" \
+         "$HOME/Library/Saved Application State/${BUNDLE_ID}.savedState" \
+         "$HOME/Library/HTTPStorages/${BUNDLE_ID}" \
+         "$HOME/Library/WebKit/${BUNDLE_ID}"
+  rm -f  "$HOME/Library/Preferences/${BUNDLE_ID}.plist" \
+         "$HOME/Library/Logs/${APP_NAME}.log" \
+         "/tmp/${BUNDLE_ID}.lock" "/tmp/LocalAIOlla-native-bin" "/tmp/localaiolla-ollama.log"
+  rm -f  "$HOME/Library/Application Support/CrashReporter/${APP_NAME}"*.plist 2>/dev/null || true
+  defaults delete "$BUNDLE_ID" >/dev/null 2>&1 || true
+  rm -rf /tmp/localaiolla_build.* 2>/dev/null || true
 
   echo ""
   echo "✓ ${APP_NAME} has been completely uninstalled (zero leftover traces)."

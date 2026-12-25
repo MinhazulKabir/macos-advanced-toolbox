@@ -55,7 +55,11 @@ bash iMacTools.command
 
 ## Uninstall (Zero Leftover Traces)
 
+Quit iMacTools first, then run from this folder (`-u` and `uninstall` also work):
+
 ```bash
 cd 3utools-macos
 bash iMacTools.command --uninstall
 ```
+
+This stops running processes, unregisters the app from LaunchServices, deletes `/Applications/iMacTools.app` (and `~/Applications/iMacTools.app` if present), and clears Application Support data, caches, preferences, saved state, HTTP/WebKit storage, logs, crash reports, lock files and temporary `devicectl` files. Exported files in `~/iMacTools Exports` and backups in `~/iMacTools Backups` are preserved.

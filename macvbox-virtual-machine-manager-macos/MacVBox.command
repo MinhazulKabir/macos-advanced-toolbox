@@ -14,8 +14,16 @@ uninstall_app() {
     echo "╚══════════════════════════════════════════════════════╝"
     echo ""
     echo "→ Stopping any running ${APP_NAME} instance..."
+    osascript -e "tell application \"${APP_NAME}\" to quit" >/dev/null 2>&1 || true
     pkill -x "$APP_NAME" 2>/dev/null || true
     sleep 0.5
+    pkill -9 -x "$APP_NAME" 2>/dev/null || true
+
+    LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+    if [ -x "$LSREG" ]; then
+        "$LSREG" -u "$INSTALL_APP" >/dev/null 2>&1 || true
+        "$LSREG" -u "$USER_INSTALL_APP" >/dev/null 2>&1 || true
+    fi
 
     for target in "$INSTALL_APP" "$USER_INSTALL_APP"; do
         if [ -d "$target" ]; then
@@ -24,19 +32,28 @@ uninstall_app() {
         fi
     done
 
-    echo "→ Cleaning application support, caches, preferences, and lockfiles..."
+    echo "→ Cleaning application support, caches, preferences, WebKit, logs & lockfiles..."
     rm -rf "$HOME/Library/Application Support/${APP_NAME}" \
+           "$HOME/Library/Application Support/${BUNDLE_ID}" \
            "$HOME/Library/Caches/${BUNDLE_ID}" \
-           "$HOME/Library/Preferences/${BUNDLE_ID}.plist" \
+           "$HOME/Library/Caches/${APP_NAME}" \
            "$HOME/Library/Saved Application State/${BUNDLE_ID}.savedState" \
-           "/tmp/${BUNDLE_ID}.lock"
+           "$HOME/Library/HTTPStorages/${BUNDLE_ID}" \
+           "$HOME/Library/WebKit/${BUNDLE_ID}"
+    rm -f  "$HOME/Library/Preferences/${BUNDLE_ID}.plist" \
+           "$HOME/Library/Logs/${APP_NAME}.log" \
+           "/tmp/${BUNDLE_ID}.lock" \
+           "/tmp/macvbox_install_qemu.command"
+    rm -f  "$HOME/Library/Application Support/CrashReporter/${APP_NAME}"*.plist 2>/dev/null || true
+    defaults delete "$BUNDLE_ID" >/dev/null 2>&1 || true
+    rm -rf /tmp/macvbox_universal.* 2>/dev/null || true
 
     echo ""
     echo "✓ ${APP_NAME} has been completely uninstalled with zero leftover traces (your VM disks in ~/MacVBox VMs were preserved)."
     exit 0
 }
 
-if [ "${1:-}" = "--uninstall" ] || [ "${1:-}" = "uninstall" ]; then
+if [[ "${1:-}" == "--uninstall" || "${1:-}" == "-u" || "${1:-}" == "uninstall" ]]; then
     uninstall_app
 fi
 
@@ -109,7 +126,7 @@ cp "$TMP_DIR/${APP_NAME}" "$DEST_APP/Contents/MacOS/${APP_NAME}"
 chmod 755 "$DEST_APP/Contents/MacOS/${APP_NAME}"
 
 echo "→ Signing with Apple Virtualization entitlement & clearing quarantine..."
-xattr -dr com.apple.quarantine "$DEST_APP" 2>/dev/null || true
+xattr -cr "$DEST_APP" 2>/dev/null || true
 codesign --force --deep --entitlements "$ENTITLEMENTS" --sign - "$DEST_APP"
 
 echo ""

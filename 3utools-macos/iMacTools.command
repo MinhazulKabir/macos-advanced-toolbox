@@ -26,20 +26,37 @@ uninstall_app() {
     echo "╚══════════════════════════════════════════════════════╝"
     echo ""
     stop_running
-    echo "→ Removing ${DEST_APP}..."
-    rm -rf "$DEST_APP"
-    echo "→ Cleaning application support, caches, preferences, and lockfiles..."
-    rm -rf "$HOME/Library/Application Support/${APP_NAME}"
-    rm -rf "$HOME/Library/Caches/${BUNDLE_ID}"
-    rm -f  "$HOME/Library/Preferences/${BUNDLE_ID}.plist"
-    rm -f  "$LOCK_FILE"
+    LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+    if [ -x "$LSREG" ]; then
+        "$LSREG" -u "$DEST_APP" >/dev/null 2>&1 || true
+        "$LSREG" -u "$HOME/Applications/${APP_NAME}.app" >/dev/null 2>&1 || true
+    fi
+    echo "→ Removing ${APP_NAME}.app..."
+    rm -rf "$DEST_APP" "$HOME/Applications/${APP_NAME}.app"
+    echo "→ Cleaning application support, caches, preferences, logs, saved state & lockfiles..."
+    rm -rf "$HOME/Library/Application Support/${APP_NAME}" \
+           "$HOME/Library/Application Support/${BUNDLE_ID}" \
+           "$HOME/Library/Caches/${BUNDLE_ID}" \
+           "$HOME/Library/Caches/${APP_NAME}" \
+           "$HOME/Library/Saved Application State/${BUNDLE_ID}.savedState" \
+           "$HOME/Library/HTTPStorages/${BUNDLE_ID}" \
+           "$HOME/Library/WebKit/${BUNDLE_ID}"
+    rm -f  "$HOME/Library/Preferences/${BUNDLE_ID}.plist" \
+           "$HOME/Library/Logs/${APP_NAME}.log" \
+           "$LOCK_FILE"
+    rm -f  "$HOME/Library/Application Support/CrashReporter/${APP_NAME}"*.plist 2>/dev/null || true
+    defaults delete "$BUNDLE_ID" >/dev/null 2>&1 || true
+    rm -rf "${TMPDIR:-/tmp}"/imactools_devicectl_*.json \
+           "${TMPDIR:-/tmp}"/imactools_details_*.json \
+           "${TMPDIR:-/tmp}"/imactools_apps_*.json \
+           /tmp/imactools_build.* 2>/dev/null || true
     echo ""
     echo "✓ ${APP_NAME} has been completely uninstalled with zero leftover traces."
     echo "  (Your exported files in ~/iMacTools Exports and backups in ~/iMacTools Backups were preserved.)"
     exit 0
 }
 
-if [[ "${1:-}" == "--uninstall" || "${1:-}" == "-u" ]]; then
+if [[ "${1:-}" == "--uninstall" || "${1:-}" == "-u" || "${1:-}" == "uninstall" ]]; then
     uninstall_app
 fi
 

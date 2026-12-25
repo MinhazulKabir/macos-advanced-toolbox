@@ -33,12 +33,23 @@ uninstall_app() {
     sleep 0.5
     pkill -x "${APP_NAME}" >/dev/null 2>&1 || true
     pkill -x "${APP_NAME}Bin" >/dev/null 2>&1 || true
+    sleep 0.2
+    pkill -9 -x "${APP_NAME}" >/dev/null 2>&1 || true
+
+    # Unregister from LaunchServices
+    LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+    if [[ -x "${LSREG}" ]]; then
+        "${LSREG}" -u "${INSTALL_PATH}" >/dev/null 2>&1 || true
+        "${LSREG}" -u "$HOME/Applications/${APP_NAME}.app" >/dev/null 2>&1 || true
+    fi
 
     # Remove app bundle
-    if [[ -d "${INSTALL_PATH}" ]]; then
-        rm -rf "${INSTALL_PATH}" 2>/dev/null || sudo rm -rf "${INSTALL_PATH}"
-        echo -e "  ${GREEN}✓${NC} Removed ${INSTALL_PATH}"
-    fi
+    for target in "${INSTALL_PATH}" "$HOME/Applications/${APP_NAME}.app"; do
+        if [[ -d "${target}" ]]; then
+            rm -rf "${target}" 2>/dev/null || sudo rm -rf "${target}"
+            echo -e "  ${GREEN}✓${NC} Removed ${target}"
+        fi
+    done
 
     # Remove optional CLI symlink
     if [[ -L "/usr/local/bin/dupsweep" || -f "/usr/local/bin/dupsweep" ]]; then
@@ -46,14 +57,22 @@ uninstall_app() {
         echo -e "  ${GREEN}✓${NC} Removed /usr/local/bin/dupsweep"
     fi
 
-    # Remove all user data, caches, preferences, and lock file
-    rm -rf "$HOME/Library/Application Support/${APP_NAME}"
-    rm -rf "$HOME/Library/Caches/${APP_NAME}"
-    rm -f  "$HOME/Library/Preferences/${BUNDLE_ID}.plist"
-    rm -rf "$HOME/Library/Saved Application State/${BUNDLE_ID}.savedState"
-    rm -f  "/tmp/dupsweep.lock"
+    # Remove all user data, caches, preferences, logs, saved state & lock files
+    rm -rf "$HOME/Library/Application Support/${APP_NAME}" \
+           "$HOME/Library/Application Support/${BUNDLE_ID}" \
+           "$HOME/Library/Caches/${APP_NAME}" \
+           "$HOME/Library/Caches/${BUNDLE_ID}" \
+           "$HOME/Library/Saved Application State/${BUNDLE_ID}.savedState" \
+           "$HOME/Library/HTTPStorages/${BUNDLE_ID}" \
+           "$HOME/Library/WebKit/${BUNDLE_ID}"
+    rm -f  "$HOME/Library/Preferences/${BUNDLE_ID}.plist" \
+           "$HOME/Library/Logs/${APP_NAME}.log" \
+           "/tmp/dupsweep.lock"
+    rm -f  "$HOME/Library/Application Support/CrashReporter/${APP_NAME}"*.plist 2>/dev/null || true
+    defaults delete "${BUNDLE_ID}" >/dev/null 2>&1 || true
+    rm -rf /tmp/dupsweep_build.* 2>/dev/null || true
 
-    echo -e "  ${GREEN}✓${NC} Cleaned Application Support, Caches, Preferences & lock files"
+    echo -e "  ${GREEN}✓${NC} Cleaned LaunchServices, Application Support, Caches, Preferences, WebKit, logs & lock files"
     echo ""
     echo -e "${GREEN}${BOLD}✅ ${APP_NAME} has been completely uninstalled!${NC}"
     echo ""

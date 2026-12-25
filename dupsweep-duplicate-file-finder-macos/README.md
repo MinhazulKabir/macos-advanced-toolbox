@@ -29,11 +29,13 @@ chmod +x DupSweep.command && ./DupSweep.command
 
 ## Uninstall
 
-Complete zero-trace removal (app bundle, CLI symlink, preferences, caches, and saved sessions):
+Complete zero-trace removal (stops running processes, unregisters from LaunchServices, deletes `/Applications/DupSweep.app` and `~/Applications/DupSweep.app` if present, removes `/usr/local/bin/dupsweep`, and clears Application Support data, caches, preferences, saved state, HTTP/WebKit storage, logs, crash reports, temp build dirs and `/tmp/dupsweep.lock`):
 
 ```bash
-./DupSweep.command --uninstall
+bash DupSweep.command --uninstall
 ```
+
+You can also use `-u` or `uninstall` instead of `--uninstall`.
 
 ## CLI Usage
 

@@ -50,9 +50,11 @@ chmod +x MacVBox.command
 
 ## Uninstall
 
-Removes `MacVBox.app`, application support data, caches, preferences, and lockfiles completely with zero leftover traces (your VM disk images in `~/MacVBox VMs` remain untouched):
+Quit MacVBox first, then run from this folder (`-u` and `uninstall` also work):
 
 ```bash
 cd macvbox-virtual-machine-manager-macos
-./MacVBox.command --uninstall
+bash MacVBox.command --uninstall
 ```
+
+This stops running processes, unregisters the app from LaunchServices, deletes `/Applications/MacVBox.app` and `~/Applications/MacVBox.app`, and clears Application Support data, caches, preferences, saved state, HTTP/WebKit storage, logs, crash reports, `/tmp/macvbox_install_qemu.command`, temp build dirs and lock files. Your VM disk images in `~/MacVBox VMs` remain untouched.
