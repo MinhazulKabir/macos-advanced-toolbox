@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>SiteMirror Pro • Local checks</title>
+<style>body{background:#f1f6fb;color:#102441;max-width:680px;margin:7vh auto;padding:24px;font:16px/1.55 system-ui}h1{letter-spacing:-1px}li{padding:.35em 0;border-bottom:1px solid #ceddeb}b{color:#11694f}strong{color:#aa2020}</style>
+<h1>SiteMirror Pro 3.1</h1><p>Offline checks for the HTML and CSS converter. No live site or account is needed.</p>
+<h2 id="score">Running</h2><ol></ol>
+<script src="Archive.js"></script>
+<script>
+const root='https://example.org/start',entry={url:root,page:true,file:'index.html'};
+function run(source,opts={}) {
+  return archive({source,root,url:root,kind:'html',first:true,depth:0,depthLimit:3,pageLimit:30,known:[entry],cdns:[],...opts});
+}
+const tests=[
+ ['Resolve relative paths against the document base',()=>run('<base href="/a/"><a href="b">B</a>').added[0].url.endsWith('/a/b')],
+ ['Keep fragments on the same local document',()=>run('<a href="/start#details">').text.includes('index.html#details')],
+ ['Distinguish URLs with different query strings',()=>run('<a href="/p?q=1">1</a><a href="/p?q=2">2</a>').added.length===2],
+ ['Keep images at depth zero',()=>run('<a href="/p">p</a><img src="b.png">',{depthLimit:0}).added[0].file==='r1.png'],
+ ['Keep both responsive image resolutions',()=>run('<img srcset="a.png 1x, b.png 2x">').text.includes('r1.png 1x, r2.png 2x')],
+ ['Rewrite nested stylesheet imports and fonts',()=>run('@import "fonts.css";a{src:url(f.woff2)}',{kind:'css'}).text.includes('url("r1.css");a{src:url("r2.woff2")}')],
+ ['Deduplicate a previously queued stylesheet',()=>run('@import "a.css";',{kind:'css',known:[entry,{url:'https://example.org/a.css',page:false,file:'r1.css'}]}).added.length===0],
+ ['Ignore assets from unlisted hosts',()=>run('<img src="https://other.example.org/f.png">').added.length===0],
+ ['Remove form values and inline handlers',()=>!run('<input value="secret" onfocus="secret"><textarea>secret</textarea>').text.includes('secret')],
+ ['Do not queue sign-out or delete actions',()=>run('<a href="/logout">out</a><a href="/delete/item">del</a>').added.length===0]
+];
+let count=0;
+for(const [label,test] of tests){
+ let pass=false;
+ try{pass=test()}catch(e){console.error(e)}
+ const li=document.createElement('li'), tag=document.createElement(pass?'b':'strong');
+ if(pass)count++;
+ tag.textContent=pass?'Pass   ':'Fail   '; li.append(tag,label);document.querySelector('ol').append(li);
+}
+document.getElementById('score').textContent=count+' of '+tests.length+' passed';
+</script></html>

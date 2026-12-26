@@ -1,0 +1,32 @@
+// !$*UTF8*$!
+{
+ archiveVersion = 1;
+ classes = {};
+ objectVersion = 56;
+ objects = {
+  A00000000000000000000001 = {isa = PBXProject; buildConfigurationList = A00000000000000000000002; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base); mainGroup = A00000000000000000000003; productRefGroup = A00000000000000000000004; projectDirPath = ""; projectRoot = ""; targets = (A00000000000000000000005,); };
+  A00000000000000000000002 = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000006,A00000000000000000000007,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+  A00000000000000000000003 = {isa = PBXGroup; children = (B00000000000000000000001,B00000000000000000000002,B00000000000000000000003,B00000000000000000000004,B00000000000000000000005,A00000000000000000000004,); sourceTree = "<group>"; };
+  A00000000000000000000004 = {isa = PBXGroup; children = (B00000000000000000000006,); name = Products; sourceTree = "<group>"; };
+  A00000000000000000000005 = {isa = PBXNativeTarget; buildConfigurationList = A00000000000000000000008; buildPhases = (D00000000000000000000001,D00000000000000000000002,D00000000000000000000003,); buildRules = (); dependencies = (); name = SiteMirror; productName = SiteMirror; productReference = B00000000000000000000006; productType = "com.apple.product-type.application"; };
+  A00000000000000000000006 = {isa = XCBuildConfiguration; buildSettings = { SDKROOT = macosx; MACOSX_DEPLOYMENT_TARGET = 14.0; SWIFT_VERSION = 5.0; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; ONLY_ACTIVE_ARCH = YES; }; name = Debug; };
+  A00000000000000000000007 = {isa = XCBuildConfiguration; buildSettings = { SDKROOT = macosx; MACOSX_DEPLOYMENT_TARGET = 14.0; SWIFT_VERSION = 5.0; SWIFT_OPTIMIZATION_LEVEL = "-Osize"; }; name = Release; };
+  A00000000000000000000008 = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000009,A0000000000000000000000A,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+  A00000000000000000000009 = {isa = XCBuildConfiguration; buildSettings = {CODE_SIGN_IDENTITY = "-"; CODE_SIGN_STYLE = Manual; PRODUCT_BUNDLE_IDENTIFIER = com.sitemirror.pro; PRODUCT_NAME = SiteMirror; INFOPLIST_FILE = "../Info.plist"; GENERATE_INFOPLIST_FILE = NO; }; name = Debug; };
+  A0000000000000000000000A = {isa = XCBuildConfiguration; buildSettings = {CODE_SIGN_IDENTITY = "-"; CODE_SIGN_STYLE = Manual; PRODUCT_BUNDLE_IDENTIFIER = com.sitemirror.pro; PRODUCT_NAME = SiteMirror; INFOPLIST_FILE = "../Info.plist"; GENERATE_INFOPLIST_FILE = NO; }; name = Release; };
+  B00000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SiteMirror.swift; sourceTree = "<group>"; };
+  B00000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MirrorEngine.swift; sourceTree = "<group>"; };
+  B00000000000000000000003 = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = Archive.js; sourceTree = "<group>"; };
+  B00000000000000000000004 = {isa = PBXFileReference; lastKnownFileType = image.icns; path = AppIcon.icns; sourceTree = "<group>"; };
+  B00000000000000000000005 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "../Info.plist"; sourceTree = "<group>"; };
+  B00000000000000000000006 = {isa = PBXFileReference; explicitFileType = wrapper.application; path = SiteMirror.app; sourceTree = BUILT_PRODUCTS_DIR; };
+  C00000000000000000000001 = {isa = PBXBuildFile; fileRef = B00000000000000000000001; };
+  C00000000000000000000002 = {isa = PBXBuildFile; fileRef = B00000000000000000000002; };
+  C00000000000000000000003 = {isa = PBXBuildFile; fileRef = B00000000000000000000003; };
+  C00000000000000000000004 = {isa = PBXBuildFile; fileRef = B00000000000000000000004; };
+  D00000000000000000000001 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (C00000000000000000000001,C00000000000000000000002,); runOnlyForDeploymentPostprocessing = 0; };
+  D00000000000000000000002 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+  D00000000000000000000003 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (C00000000000000000000003,C00000000000000000000004,); runOnlyForDeploymentPostprocessing = 0; };
+ };
+ rootObject = A00000000000000000000001;
+}
