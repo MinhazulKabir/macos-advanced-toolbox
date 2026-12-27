@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en"><meta charset="utf-8"><title>SiteMirror Pro • Local checks</title>
 <style>body{background:#f1f6fb;color:#102441;max-width:680px;margin:7vh auto;padding:24px;font:16px/1.55 system-ui}h1{letter-spacing:-1px}li{padding:.35em 0;border-bottom:1px solid #ceddeb}b{color:#11694f}strong{color:#aa2020}</style>
-<h1>SiteMirror Pro 3.2</h1><p>Offline checks for the HTML and CSS converter. No live site or account is needed.</p>
+<h1>SiteMirror Pro 3.3</h1><p>Offline checks for the HTML and CSS converter. No live site or account is needed.</p>
 <h2 id="score">Running</h2><ol></ol>
 <script src="Archive.js"></script>
 <script>
@@ -10,13 +10,27 @@ function run(source,opts={}) {
   return archive({source,root,url:root,kind:'html',first:true,depth:0,depthLimit:3,pageLimit:30,known:[entry],cdns:[],...opts});
 }
 const tests=[
+ ['Discover a standard sitemap',()=>run('',{findSitemap:true}).added[0].url==='https://example.org/sitemap.xml'],
+ ['Do not duplicate a linked sitemap',()=>{const a=run('<link rel="sitemap" href="/sitemap.xml">',{findSitemap:true}).added;return a.length===1&&!a[0].optionalMap}],
+ ['Prefetch a page as HTML',()=>{const a=run('<link rel="prefetch" href="/next"><a href="/next">Next</a>').added;return a.length===1&&a[0].page}],
+ ['Discover inline module imports',()=>run('<script type="module">import "./app.js";<\/script>').added[0].url.endsWith('/app.js')],
+ ['No default depth ceiling',()=>run('<a href="/p">test</a>',{depth:90,pageLimit:0,depthLimit:-1}).added.length===1],
+ ['Normalize repeated URLs and ignore fragments',()=>run('<img src="https://EXAMPLE.org:443/logo.svg#x"><img src="/logo.svg#y">').added.length===1],
+ ['Grab documents, media and downloads',()=>run('<a download href="/doc">d</a><a href="/books.xlsx">b</a><video src="clip.mp4"></video>').added.every(e=>e.file.startsWith('Assets/'))],
+ ['Use only two content directories',()=>run('<img src="a/b/c/k.jpg"><a href="/news/page">N</a>').added.map(e=>e.file).join(',')==='Assets/a1-k.jpg,Pages/p2-page.html'],
+ ['Page to asset and back to home',()=>{const out=run('<a href="/start">go</a><img src="/k.png">',{current:'Pages/p2-example.html'});return out.text.includes('../index.html')&&out.text.includes('../Assets/a1-k.png')}],
+ ['Stylesheet files share their asset directory',()=>run('a{background:url(logo.png)}',{kind:'css',current:'Assets/a3-base.css'}).text.includes('url("a1-logo.png")')],
+ ['Follow literal module dependencies',()=>run('import "./chunk.js";',{kind:'js'}).added.length===1],
+ ['Follow linked XML sitemaps',()=>run('<urlset><url><loc>https://example.org/article</loc></url></urlset>',{kind:'xml'}).added[0].page],
+ ['Fix duplicate page links',()=>run('<!doctype html><html><head></head><body><a href="p5-copy.html#key">keep</a></body></html>',{kind:'relink',current:'Pages/p2-news.html',aliases:[['Pages/p5-copy.html','index.html']]}).includes('../index.html#key')],
+ ['Fix duplicate CSS references',()=>run('a{src:url("a2-copy.png")}',{kind:'relink',current:'Assets/a3-main.css',css:true,aliases:[['Assets/a2-copy.png','Assets/a1-logo.png']]}).includes('a1-logo.png')],
  ['Resolve relative paths against the document base',()=>run('<base href="/a/"><a href="b">B</a>').added[0].url.endsWith('/a/b')],
  ['Keep fragments on the same local document',()=>run('<a href="/start#details">').text.includes('index.html#details')],
  ['Distinguish URLs with different query strings',()=>run('<a href="/p?q=1">1</a><a href="/p?q=2">2</a>').added.length===2],
- ['Keep images at depth zero',()=>run('<a href="/p">p</a><img src="b.png">',{depthLimit:0}).added[0].file==='r1.png'],
- ['Keep both responsive image resolutions',()=>run('<img srcset="a.png 1x, b.png 2x">').text.includes('r1.png 1x, r2.png 2x')],
- ['Rewrite nested stylesheet imports and fonts',()=>run('@import "fonts.css";a{src:url(f.woff2)}',{kind:'css'}).text.includes('url("r1.css");a{src:url("r2.woff2")}')],
- ['Deduplicate a previously queued stylesheet',()=>run('@import "a.css";',{kind:'css',known:[entry,{url:'https://example.org/a.css',page:false,file:'r1.css'}]}).added.length===0],
+ ['Keep images at depth zero',()=>run('<a href="/p">p</a><img src="b.png">',{depthLimit:0}).added[0].file==='Assets/a1-b.png'],
+ ['Keep both responsive image resolutions',()=>run('<img srcset="a.png 1x, b.png 2x">').text.includes('Assets/a1-a.png 1x, Assets/a2-b.png 2x')],
+ ['Rewrite nested stylesheet imports and fonts',()=>run('@import "fonts.css";a{src:url(f.woff2)}',{kind:'css'}).text.includes('url("Assets/a1-fonts.css");a{src:url("Assets/a2-f.woff2")}')],
+ ['Deduplicate a previously queued stylesheet',()=>run('@import "a.css";',{kind:'css',known:[entry,{url:'https://example.org/a.css',page:false,file:'Assets/a1-a.css'}]}).added.length===0],
  ['Ignore assets from unlisted hosts',()=>run('<img src="https://other.example.org/f.png">').added.length===0],
  ['Remove form values and inline handlers',()=>!run('<input value="secret" onfocus="secret"><textarea>secret</textarea>').text.includes('secret')],
  ['Do not queue sign-out or delete actions',()=>run('<a href="/logout">out</a><a href="/delete/item">del</a>').added.length===0]

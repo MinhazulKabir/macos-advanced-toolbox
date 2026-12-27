@@ -8,6 +8,7 @@
 void *sm_begin(const char *parent, const char *folder);
 const void *sm_manifest(void *review);
 size_t sm_manifest_size(void *review);
+int sm_compact(void *review);
 int sm_allow(void *review, const char *leaf);
 int sm_review(void *review);
 int sm_unchanged(void *review);

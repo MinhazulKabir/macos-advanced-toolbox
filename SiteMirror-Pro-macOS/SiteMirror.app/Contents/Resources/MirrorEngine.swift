@@ -16,7 +16,7 @@ struct ArchiveOptions {
     let cdns: [String]
 
     var identity: String {
-        let seed = [root.absoluteString, String(pages), String(depth), cdns.sorted().joined(separator:",")].joined(separator:"\n")
+        let seed = ["compact33",root.absoluteString, String(pages), String(depth), cdns.sorted().joined(separator:",")].joined(separator:"\n")
         return SHA256.hash(data: Data(seed.utf8)).prefix(10).map { String(format:"%02x",$0) }.joined()
     }
     func allows(_ url: URL, page: Bool) -> Bool {
@@ -33,14 +33,10 @@ func sameOrigin(_ a: URL, _ b: URL) -> Bool {
 }
 
 private final class RedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    willPerformHTTPRedirection response: HTTPURLResponse,
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        guard let first = task.originalRequest?.url, let next = request.url, sameOrigin(first,next),
-              next.user == nil, next.password == nil,
-              next.absoluteString.range(of: #"(?i)(logout|signout|delete|unsubscribe|destroy|remove|revoke)"#, options:.regularExpression) == nil
-        else { completionHandler(nil); return }
-        completionHandler(request)
+        // Handle redirects in the queue so an already saved target is never fetched again.
+        completionHandler(nil)
     }
 }
 
@@ -50,17 +46,46 @@ private struct Entry: Codable {
     let page: Bool
     let depth: Int
     var bytes: Int? = nil
-    var failed: Bool? = nil
+    var stored: String? = nil
+    var alias: Int? = nil
+    var digest: String? = nil
+    var kind: String? = nil
+    var routes: [String]? = nil
+    var optionalMap: Bool? = nil
+    var failure: String? = nil
+    var path: String { stored ?? file }
 }
 private struct Checkpoint: Codable {
     let id: String
+    let layout: Int
     var items: [Entry]
     var skipped = 0
+    var repeated = 0
 }
 private struct Converted: Decodable {
     let text: String
     let added: [Entry]
     let skipped: Int
+    let repeated: Int
+}
+private enum ProbeIssue: Error { case absent }
+private struct Transfer {
+    let data: Data
+    let base: URL
+    let mime: String
+    let routes: [String]
+    var alias: Int? = nil
+}
+
+private func sha(_ bytes: Data) -> String {
+    var hash = SHA256()
+    var start = 0
+    while start < bytes.count {
+        let end = min(start+1048576,bytes.count)
+        hash.update(data:bytes[start..<end])
+        start=end
+    }
+    return hash.finalize().map { String(format:"%02x",$0) }.joined()
 }
 
 @MainActor
@@ -77,6 +102,9 @@ final class MirrorEngine {
     private var state: Checkpoint
     private let site: URLSession
     private let external: URLSession
+    private var sent = 0
+    private var byURL = [String:Int]()
+    private var byHash = [String:Int]()
     private var checkpoint: URL { directory.appendingPathComponent(".sitemirror-31.json") }
 
     init(options: ArchiveOptions, parent: URL, browser: WKWebView, fresh: Bool) throws {
@@ -87,101 +115,236 @@ final class MirrorEngine {
         parser = WKWebView(frame:.zero,configuration:config)
         let hash = options.identity
         let location = parent.appendingPathComponent("SiteMirror-" + hash, isDirectory:true)
-        self.directory = location
+        directory = location
         guard let js = Bundle.main.url(forResource:"Archive",withExtension:"js") else { throw ArchiveError("Archive.js is missing.") }
         script = try String(contentsOf:js,encoding:.utf8)
         let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 35
-        cfg.timeoutIntervalForResource = 90
+        cfg.timeoutIntervalForRequest = 45
+        cfg.timeoutIntervalForResource = 7200
         cfg.urlCredentialStorage = nil
         cfg.urlCache = nil
         site = URLSession(configuration:cfg,delegate:RedirectGuard(),delegateQueue:nil)
         cfg.httpShouldSetCookies = false
         cfg.httpCookieStorage = nil
         external = URLSession(configuration:cfg,delegate:RedirectGuard(),delegateQueue:nil)
-        state = Checkpoint(id:hash, items:[Entry(url:options.root.absoluteString,file:"index.html",page:true,depth:0)])
-        if (try? fm.destinationOfSymbolicLink(atPath:location.path)) != nil { throw ArchiveError("Choose a non-linked archive folder.") }
+        state = Checkpoint(id:hash,layout:33,items:[Entry(url:options.root.absoluteString,file:"index.html",page:true,depth:0)])
+        try checkFolder(location)
         if fm.fileExists(atPath:location.path) {
+            guard (try? fm.destinationOfSymbolicLink(atPath:checkpoint.path)) == nil else { throw ArchiveError("Invalid checkpoint link.") }
+            let saved = try JSONDecoder().decode(Checkpoint.self,from:Data(contentsOf:checkpoint))
+            guard saved.id == hash, saved.layout == 33, saved.items.first?.url == options.root.absoluteString,
+                  saved.skipped >= 0, saved.repeated >= 0 else { throw ArchiveError("Unrecognized archive.") }
             if fresh {
-                let previous = parent.appendingPathComponent("SiteMirror-Previous-" + UUID().uuidString)
-                guard fm.fileExists(atPath:checkpoint.path) else { throw ArchiveError("This folder already contains unrelated data.") }
-                try fm.moveItem(at:location,to:previous)
+                try fm.moveItem(at:location,to:parent.appendingPathComponent("SiteMirror-Previous-" + UUID().uuidString))
             } else {
-                guard (try? fm.destinationOfSymbolicLink(atPath:checkpoint.path)) == nil else { throw ArchiveError("Invalid checkpoint link.") }
-                let saved = try JSONDecoder().decode(Checkpoint.self,from:Data(contentsOf:checkpoint))
-                guard saved.id == hash, saved.items.first?.url == options.root.absoluteString,
-                      saved.items.count <= 20000, saved.skipped >= 0, saved.skipped <= 1_000_000_000,
-                      saved.items.filter({$0.page}).count <= options.pages else { throw ArchiveError("Unexpected archive. Use New archive.") }
                 state = saved
-                for (i,entry) in saved.items.enumerated() {
-                    try validate(entry,index:i)
-                    let file = location.appendingPathComponent(entry.file)
-                    guard (try? fm.destinationOfSymbolicLink(atPath:file.path)) == nil else { throw ArchiveError("Linked files cannot be resumed.") }
-                    let length = (try? file.resourceValues(forKeys:[.fileSizeKey]))?.fileSize
-                    if length != entry.bytes { state.items[i].bytes = nil }
+                for (i,e) in saved.items.enumerated() {
+                    try validate(e,i)
+                    if let a=e.alias {
+                        guard a>=0,a<saved.items.count,a != i,saved.items[a].alias == nil else { throw ArchiveError("Invalid duplicate reference.") }
+
+                        continue
+                    }
+                    let location = try local(e.path)
+                    let actual = (try? location.resourceValues(forKeys:[.fileSizeKey]))?.fileSize
+                    if actual != e.bytes { state.items[i].bytes=nil; state.items[i].digest=nil }
+                    else if actual != nil { register(i) }
+                }
+                for (i,e) in saved.items.enumerated() {
+                    if let a=e.alias {
+                        if state.items[a].bytes == nil { state.items[i].alias=nil; state.items[i].bytes=nil }
+                        else {
+                            byURL[e.url]=a
+                            for route in e.routes ?? [] { byURL[route]=a }
+                        }
+                    }
                 }
             }
         }
         try fm.createDirectory(at:location,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
         try save()
     }
-
-    private func validate(_ e: Entry,index: Int) throws {
-        if let length = e.bytes, !(0...128*1024*1024).contains(length) { throw ArchiveError("Invalid stored file length.") }
-        let expected = index == 0 ? "index.html" : (e.page ? "p\(index).html" : "r\(index)." + (e.file as NSString).pathExtension)
-        guard e.file == expected, index != 0 || (e.page && e.depth == 0),
-              e.file.range(of:#"^[a-z0-9]+\.[a-z0-9]{1,6}$"#,options:.regularExpression) != nil,
-              e.depth >= 0, e.depth <= options.depth, let u = URL(string:e.url),
-              options.allows(u,page:e.page), e.url.count <= 8192 else { throw ArchiveError("Rejected an invalid archive entry.") }
+    private func checkFolder(_ u: URL) throws {
+        if (try? fm.destinationOfSymbolicLink(atPath:u.path)) != nil { throw ArchiveError("Linked folders are not allowed.") }
+    }
+    private func local(_ path:String, create:Bool=false) throws -> URL {
+        try checkFolder(directory)
+        let u=directory.appendingPathComponent(path)
+        let parent=u.deletingLastPathComponent()
+        try checkFolder(parent)
+        if create && !fm.fileExists(atPath:parent.path) {
+            try fm.createDirectory(at:parent,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+        }
+        try checkFolder(u)
+        return u
+    }
+    private func validate(_ e:Entry,_ i:Int) throws {
+        guard safeArchiveName(e.file,index:i,compact:true),safeArchiveName(e.path,index:i,compact:true),
+              e.depth>=0,(options.depth<0 || e.depth<=options.depth), (e.bytes ?? 0)>=0,
+              let u=URL(string:e.url),options.allows(u,page:e.page),e.url.utf8.count<=8192,
+              (e.routes ?? []).allSatisfy({ route in
+                  guard let r=URL(string:route) else { return false }
+                  return sameOrigin(u,r)
+              }) else { throw ArchiveError("Invalid archive entry.") }
+    }
+    private func register(_ index:Int) {
+        let e=state.items[index]
+        byURL[e.url]=index
+        for key in e.routes ?? [] { byURL[key]=index }
+        if let digest=e.digest { byHash[digest]=index }
     }
     private func save() throws {
+        try checkFolder(directory)
         try JSONEncoder().encode(state).write(to:checkpoint,options:.atomic)
     }
-    private func convert(_ text: String, entry: Entry, base: URL, first: Bool) async throws -> Converted {
-        let known: [[String:Any]] = state.items.map { ["file":$0.file,"url":$0.url,"page":$0.page] }
-        let input: [String:Any] = ["url":base.absoluteString,"kind":entry.page ? "html" : "css",
-            "root":options.root.absoluteString,"depth":entry.depth,"first":first,"known":known,
-            "depthLimit":options.depth,"pageLimit":options.pages,"cdns":options.cdns,"source":text]
-        let value = try await parser.callAsyncJavaScript(script + "\nreturn JSON.stringify(archive(input));",
-            arguments:["input":input],in:nil,contentWorld:.defaultClient)
-        guard let result = value as? String else { throw ArchiveError("WebKit could not process the document.") }
-        return try JSONDecoder().decode(Converted.self,from:Data(result.utf8))
+    private func convert(_ text:String,kind:String,entry:Entry,base:URL,first:Bool) async throws -> Converted {
+        for _ in 0..<2 {
+            let delta:[[String:Any]] = state.items.dropFirst(sent).map { ["file":$0.file,"url":$0.url,"page":$0.page] }
+            let input:[String:Any] = ["url":base.absoluteString,"kind":kind,"current":entry.path,
+                "root":options.root.absoluteString,"findSitemap":options.depth<0,"first":first,"depth":entry.depth,"depthLimit":options.depth,
+                "pageLimit":options.pages,"known":delta,"offset":sent,"source":text,"cdns":options.cdns]
+            let value=try await parser.callAsyncJavaScript(script + "\nreturn JSON.stringify(archive(input));",
+                arguments:["input":input],in:nil,contentWorld:.defaultClient)
+            guard let result=value as? String else {throw ArchiveError("Conversion failed.")}
+            if result == "{\"reload\":true}" { sent=0; continue }
+            let output=try JSONDecoder().decode(Converted.self,from:Data(result.utf8))
+            sent=state.items.count
+            for (j,item) in output.added.enumerated() { try validate(item,state.items.count+j) }
+            return output
+        }
+        throw ArchiveError("WebKit restarted. Resume to retry.")
     }
-    private func fetch(_ u: URL, page: Bool) async throws -> (Data, URL, String) {
-        guard options.allows(u,page:page) else { throw ArchiveError("Out of scope.") }
-        let client = sameOrigin(u,options.root) ? site : external
-        var request = URLRequest(url:u)
-        request.setValue("SiteMirrorPro/3.2 (macOS archiver)",forHTTPHeaderField:"User-Agent")
-        let (temp,response) = try await client.download(for:request)
-        defer { try? fm.removeItem(at:temp) }
-        guard let http = response as? HTTPURLResponse, let final = http.url, sameOrigin(u,final),
-              options.allows(final,page:page) else { throw ArchiveError("Unexpected redirect.") }
-        guard (200...299).contains(http.statusCode), http.statusCode != 204 else { throw ArchiveError("HTTP \(http.statusCode)") }
-        let mime = http.mimeType?.lowercased() ?? ""
-        if page != mime.contains("html") { throw ArchiveError("Unexpected content type or expired session.") }
-        let text = page || mime.contains("css")
-        let size = try temp.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0
-        guard size > 0, size <= (text ? 12 : 96)*1024*1024 else { throw ArchiveError("Empty or oversized file.") }
-        return (try Data(contentsOf:temp,options:.mappedIfSafe),final,mime)
+    private func fetch(_ u:URL, page:Bool, probe:Bool) async throws -> Transfer {
+        var next = u
+        var visited = [String]()
+        for _ in 0..<12 {
+            try Task.checkCancellation()
+            guard sameOrigin(u,next),options.allows(next,page:page),
+                  !visited.contains(next.absoluteString) else { throw ArchiveError("Blocked redirect or loop.") }
+            if let known=byURL[next.absoluteString] {
+                return Transfer(data:Data(),base:next,mime:"",routes:visited,alias:known)
+            }
+            visited.append(next.absoluteString)
+            let client = sameOrigin(next,options.root) ? site : external
+            var request=URLRequest(url:next)
+            request.setValue("SiteMirrorPro/3.3 (macOS archiver)",forHTTPHeaderField:"User-Agent")
+            let (temp,response)=try await client.download(for:request)
+            defer { try? fm.removeItem(at:temp) }
+            guard let http=response as? HTTPURLResponse,let final=http.url,sameOrigin(next,final) else { throw ArchiveError("Unexpected response.") }
+            if [301,302,303,307,308].contains(http.statusCode) {
+                guard let h=http.value(forHTTPHeaderField:"Location"), let resolved=URL(string:h,relativeTo:final)?.absoluteURL,
+                      var parts=URLComponents(url:resolved,resolvingAgainstBaseURL:true) else { throw ArchiveError("Missing redirect address.") }
+                parts.fragment=nil
+                guard let destination=parts.url,
+                      (destination.absoluteString.removingPercentEncoding ?? destination.absoluteString).range(of:#"(?i)(logout|signout|delete|unsubscribe|destroy|remove|revoke|checkout)"#,options:.regularExpression)==nil
+                else { throw ArchiveError("Unsafe redirect.") }
+                next=destination
+                try await Task.sleep(nanoseconds:UInt64(options.delay)*1_000_000)
+                continue
+            }
+            if probe && [404,410].contains(http.statusCode) { throw ProbeIssue.absent }
+            guard (200...299).contains(http.statusCode), ![204,206].contains(http.statusCode) else { throw ArchiveError("HTTP \(http.statusCode)") }
+            let mime=http.mimeType?.lowercased() ?? ""
+            if probe && mime.contains("html") { throw ProbeIssue.absent }
+            if mime.contains("html") && (!page || !sameOrigin(final,options.root)) { throw ArchiveError("Unexpected HTML or expired session.") }
+            return Transfer(data:try Data(contentsOf:temp,options:.mappedIfSafe),base:final,mime:mime,routes:visited)
+        }
+        throw ArchiveError("Redirect limit.")
     }
-    private func process(_ entry: Entry, index: Int, snapshot: String) async throws -> (Data,[Entry],Int) {
-        guard let u = URL(string:entry.url) else { throw ArchiveError("Invalid URL.") }
-        let data: Data, base: URL, type: String
-        if index == 0 {
-            data = Data(snapshot.utf8); base = u; type = "text/html"
+    private func process(_ i:Int,snapshot:String) async throws {
+        var e=state.items[i]
+        guard let url=URL(string:e.url) else { throw ArchiveError("Invalid URL.") }
+        let transfer:Transfer
+        if i==0 { transfer=Transfer(data:Data(snapshot.utf8),base:url,mime:"text/html",routes:[]) }
+        else { transfer=try await fetch(url,page:e.page,probe:e.optionalMap == true) }
+        e.failure=nil
+        e.routes=transfer.routes
+        let mime=transfer.mime
+        let ext=(e.file as NSString).pathExtension
+        let suffixes=["application/pdf":"pdf","application/zip":"zip","application/json":"json",
+            "application/octet-stream":"bin","text/plain":"txt","text/csv":"csv","image/jpeg":"jpg",
+            "image/png":"png","image/svg+xml":"svg","image/webp":"webp","image/gif":"gif","image/avif":"avif",
+            "font/woff2":"woff2","font/woff":"woff","video/mp4":"mp4","audio/mpeg":"mp3","text/css":"css",
+            "application/javascript":"js","text/javascript":"js","application/xml":"xml","text/xml":"xml",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document":"docx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":"xlsx"]
+        let isHTML=e.page && (mime.contains("html") || mime.isEmpty)
+        e.stored=nil
+        if !isHTML && (e.page || ext=="bin") {
+            let suffix=suffixes[mime] ?? "bin"
+            let name=((e.file as NSString).lastPathComponent as NSString).deletingPathExtension
+            e.stored="Assets/a"+String(name.dropFirst())+"."+suffix
+        }
+        let suffix=(e.path as NSString).pathExtension
+        let kind:String
+        if isHTML { kind="html" }
+        else if mime.contains("css") || suffix=="css" { kind="css" }
+        else if ["js","mjs","cjs"].contains(suffix) || mime.contains("javascript") { kind="js" }
+        else if suffix=="xml" || mime=="text/xml" || mime=="application/xml" { kind="xml" }
+        else { kind="binary" }
+        e.kind=kind
+        try validate(e,i)
+        var data=transfer.data
+        var converted:Converted?
+        if transfer.alias==nil && kind != "binary" {
+            if let source=String(data:data,encoding:.utf8) {
+                let result=try await convert(source,kind:kind,entry:e,base:transfer.base,first:i==0)
+                converted=result
+                if kind=="css" || kind=="html" { data=Data(result.text.utf8) }
+            } else if kind=="html" || kind=="css" { throw ArchiveError("Text encoding is not UTF-8.") }
+        }
+        let payload=data
+        let digest=await Task.detached(priority:.utility) { sha(payload) }.value
+        try Task.checkCancellation()
+        let key=(isHTML ? "page-" : "resource-")+digest
+        let duplicate=transfer.alias ?? byHash[key]
+        if let target=duplicate, target != i {
+            e.alias=target; e.bytes=0; e.digest=nil
+            byURL[e.url]=target
+            for route in transfer.routes { byURL[route]=target }
+            onLog?("Reused \(state.items[target].path) for \(e.file)")
         } else {
-            (data,base,type) = try await fetch(u,page:entry.page)
+            let destination=try local(e.path,create:true)
+            try await Task.detached(priority:.utility) { try payload.write(to:destination,options:.atomic) }.value
+            e.digest=key; e.bytes=payload.count; e.alias=nil
+            onLog?("Saved \(e.path) • \(payload.count) bytes")
         }
-        guard entry.page || type.contains("css") || entry.file.hasSuffix(".css") else { return (data,[],0) }
-        guard data.count <= 12*1024*1024, let text = String(data:data,encoding:.utf8) else {
-            throw ArchiveError("Expected UTF-8 text up to 12 MiB.")
+        state.items[i]=e
+        if e.alias == nil { register(i) }
+        if let result=converted {
+            state.items.append(contentsOf:result.added)
+            state.skipped += result.skipped
+            state.repeated += result.repeated
         }
-        let output = try await convert(text,entry:entry,base:base,first:index==0)
-        guard state.items.count + output.added.count <= 20000 else { throw ArchiveError("Archive item limit.") }
-        for (offset,item) in output.added.enumerated() { try validate(item,index:state.items.count+offset) }
-        return (Data(output.text.utf8),output.added,output.skipped)
     }
 
+    // An extensionless link can resolve to a PDF, and two different URLs can
+    // return the same bytes. Resolve every such link after the queue drains.
+    private func relink() async throws {
+        var aliases=[[String]]()
+        for e in state.items where e.bytes != nil {
+            let target=e.alias.map { state.items[$0].path } ?? e.path
+            if target != e.file { aliases.append([e.file,target]) }
+        }
+        guard !aliases.isEmpty else { return }
+        for i in 0..<state.items.count {
+            try Task.checkCancellation()
+            while paused {try await Task.sleep(nanoseconds:120_000_000)}
+            let e=state.items[i]
+            guard e.alias==nil,e.bytes != nil,e.kind=="html" || e.kind=="css" else { continue }
+            let file=try local(e.path)
+            let source=try String(contentsOf:file,encoding:.utf8)
+            let input:[String:Any]=["kind":"relink","root":options.root.absoluteString,"current":e.path,
+                "css":e.kind=="css","aliases":aliases,"source":source]
+            let result=try await parser.callAsyncJavaScript(script+"\nreturn archive(input);",arguments:["input":input],in:nil,contentWorld:.defaultClient)
+            guard let output=result as? String else {throw ArchiveError("Unable to update offline links. Resume to retry.")}
+            if output != source {
+                let bytes=Data(output.utf8)
+                try bytes.write(to:file,options:.atomic)
+                state.items[i].bytes=bytes.count
+            }
+        }
+    }
     func run() async throws -> String {
         defer { site.invalidateAndCancel(); external.invalidateAndCancel() }
         let capture = try await browser.callAsyncJavaScript(
@@ -202,45 +365,58 @@ final class MirrorEngine {
             let host = options.root.host?.lowercased() ?? ""
             if host == domain || host.hasSuffix("." + domain) { storage?.setCookie(cookie) }
         }
-        var i = 0
-        while i < state.items.count {
-            try Task.checkCancellation()
-            let entry = state.items[i]
-            if entry.bytes != nil { i += 1; continue }
-            if i > 0 { try await Task.sleep(nanoseconds:UInt64(options.delay)*1_000_000) }
-            while paused { try await Task.sleep(nanoseconds:120_000_000) }
-            try Task.checkCancellation()
-            onUpdate?(Double(i)/Double(state.items.count),"Item \(i+1) of \(state.items.count) • \(entry.file)")
-            do {
-                let (payload,links,skipped) = try await process(entry,index:i,snapshot:snapshot)
+        var i=0
+        do {
+            while i<state.items.count {
                 try Task.checkCancellation()
-                try payload.write(to:directory.appendingPathComponent(entry.file),options:.atomic)
-                state.items.append(contentsOf:links)
-                state.items[i].bytes = payload.count
-                state.items[i].failed = false
-                state.skipped += skipped
-                onLog?("Saved \(entry.file)   •   \(payload.count) bytes")
-            } catch {
+                let entry=state.items[i]
+                if entry.bytes != nil { i+=1; continue }
+                if i>0 { try await Task.sleep(nanoseconds:UInt64(options.delay)*1_000_000) }
+                while paused { try await Task.sleep(nanoseconds:120_000_000) }
                 try Task.checkCancellation()
-                state.items[i].failed = true
-                let reason = (error as? ArchiveError)?.reason ?? "Transfer, parsing or write error (\((error as NSError).code))"
-                onLog?("Failed \(entry.file)   •   \(reason)")
-                if i == 0 { try save(); throw ArchiveError(reason) }
-                if entry.page {
-                    let placeholder = "<!doctype html><meta charset=utf-8><title>Unavailable</title><p>This page was not archived. Resume the archive to retry.</p><a href='index.html'>Back to start</a>"
-                    try Data(placeholder.utf8).write(to:directory.appendingPathComponent(entry.file),options:.atomic)
+                onUpdate?(Double(i)/Double(state.items.count),"Item \(i+1) of \(state.items.count) • \(entry.file)")
+                let before=state.items.count
+                do {
+                    try await process(i,snapshot:snapshot)
+                } catch ProbeIssue.absent {
+                    state.items[i].failure="No default sitemap"
+                    onLog?("No default sitemap. Following page links.")
+                } catch {
+                    try Task.checkCancellation()
+                    let reason=(error as? ArchiveError)?.reason ?? "Transfer, conversion or write error (\((error as NSError).code))"
+                    state.items[i].failure=reason
+                    onLog?("Failed \(entry.file) • \(reason)")
+                    if i==0 { throw ArchiveError(reason) }
                 }
+                // Flush discovery before any newly allocated paths are used.
+                if before != state.items.count || i%20==0 || state.items[i].stored != nil { try save() }
+                i+=1
             }
             try save()
-            i += 1
+            onUpdate?(0.99,"Updating duplicate links…")
+            try await relink()
+            try save()
+        } catch {
+            try save()
+            throw error
         }
-        let saved = state.items.filter { $0.bytes != nil }
-        let pages = saved.filter { $0.page }.count
-        let failures = state.items.filter { $0.bytes == nil }.map { $0.file }
-        let size = saved.reduce(Int64(0)) { $0 + Int64($1.bytes ?? 0) }
-        let summary = "\(pages) pages • \(saved.count-pages) assets • \(failures.count) failed • \(state.skipped) references skipped"
-        let report = "SiteMirror Pro 3.2\n\(summary)\n\(size) bytes saved\nFailed files\n" + failures.joined(separator:"\n")
-        try Data(report.utf8).write(to:directory.appendingPathComponent("ARCHIVE-REPORT.txt"),options:.atomic)
+        let written=state.items.filter { $0.bytes != nil && $0.alias==nil }
+        let pages=written.filter { $0.kind=="html" }.count
+        let failed=state.items.filter { $0.bytes==nil && $0.failure != "No default sitemap" }
+        let duplicates=state.items.filter { $0.alias != nil }.count
+        let bytes=written.reduce(Int64(0)) { $0 + Int64($1.bytes ?? 0) }
+        let summary="\(pages) pages • \(written.count-pages) files • \(duplicates) duplicates • \(failed.count) failed • \(state.skipped) skipped"
+        let header="SiteMirror Pro 3.3\n\(summary)\nRepeated references avoided: \(state.repeated)\nSaved bytes: \(bytes)\n"
+        var lines=[header,"Failed entries"]
+        for e in failed { lines.append("\(e.file)  \(e.failure ?? "unavailable")") }
+        lines.append("\nLocal file map (queries omitted)")
+        for e in state.items where e.bytes != nil {
+            let path=e.alias.map{state.items[$0].path} ?? e.path
+            let remote=e.url.components(separatedBy:"?").first ?? ""
+            lines.append("\(path)  \(remote)")
+        }
+        let report=try local("ARCHIVE-REPORT.txt")
+        try Data(lines.joined(separator:"\n").utf8).write(to:report,options:.atomic)
         onUpdate?(1,summary)
         return summary
     }

@@ -49,6 +49,29 @@ struct DeletionTests {
         let done = DeletionReview.removeConfirmed(ready)
         precondition(done.count == 2)
         precondition(!fm.fileExists(atPath:site.path) && !fm.fileExists(atPath:previous.path))
+        // Current layout with both subfolders, an inferred PDF and a duplicate URL.
+        try fm.createDirectory(at:site,withIntermediateDirectories:false)
+        for sub in ["Pages","Assets"] {
+            try fm.createDirectory(at:site.appendingPathComponent(sub),withIntermediateDirectories:false)
+        }
+        let current = """
+        {"id":"\(id)","layout":33,"skipped":0,"items":[
+          {"file":"index.html","url":"https://example.org/","depth":0,"page":true},
+          {"file":"Pages/p1-doc.html","url":"https://example.org/doc","depth":1,"page":true},
+          {"file":"Pages/p2-get.html","stored":"Assets/a2-get.pdf","url":"https://example.org/get","depth":2,"page":true},
+          {"file":"Assets/a3-copy.pdf","alias":2,"url":"https://example.org/copy.pdf","depth":1,"page":false}]}
+        """
+        try Data(current.utf8).write(to:site.appendingPathComponent(marker))
+        for name in ["index.html","Pages/p1-doc.html","Assets/a2-get.pdf"] {
+            try Data(name.utf8).write(to:site.appendingPathComponent(name))
+        }
+        let other = site.appendingPathComponent("Assets/personal.txt")
+        try Data("mine".utf8).write(to:other)
+        precondition(refused([site]))
+        try fm.removeItem(at:other)
+        let compact = try DeletionReview.prepare([site])
+        precondition(DeletionReview.removeConfirmed(compact).count == 1)
+        precondition(!fm.fileExists(atPath:site.path))
         let untouched = try Data(contentsOf:sentinel)
         precondition(untouched == Data("preserve".utf8))
         print("Archive deletion tests passed using temporary folders.")

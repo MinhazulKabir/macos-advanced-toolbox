@@ -17,16 +17,18 @@
 
 #define MANIFEST ".sitemirror-31.json"
 #define DIR_FLAGS (O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-#define MAX_NAMES 20003
+static const char *groups[2]={"Pages","Assets"};
 
 typedef struct {
-    char name[40];
+    char name[96];
+    int group;
     struct stat atReview;
     int present;
 } Member;
 typedef struct {
     char *parent, *folder;
-    int parentFD, dirFD, reviewed, used;
+    int parentFD, dirFD, reviewed, used, compact, child[2];
+    struct stat childInfo[2];
     struct stat dir, marker;
     unsigned char *json;
     size_t size, length, capacity, count;
@@ -62,6 +64,7 @@ static int attached(Review *r) {
 void sm_end(void *token) {
     Review *r = token;
     if (!r) return;
+    for(int i=0;i<2;i++)if(r->child[i]>=0)close(r->child[i]);
     if (r->dirFD >= 0) close(r->dirFD);
     if (r->parentFD >= 0) close(r->parentFD);
     free(r->parent); free(r->folder); free(r->members); free(r->json); free(r);
@@ -70,7 +73,7 @@ void *sm_begin(const char *parent, const char *folder) {
     if (!parent || parent[0]!='/' || !leaf(folder) || strncmp(folder,"SiteMirror-",11)) return NULL;
     Review *r = calloc(1,sizeof(*r));
     if (!r) return NULL;
-    r->parentFD = r->dirFD = -1;
+    r->parentFD = r->dirFD = r->child[0] = r->child[1] = -1;
     int fd = -1;
     r->parent = strdup(parent);
     r->folder = strdup(folder);
@@ -82,7 +85,7 @@ void *sm_begin(const char *parent, const char *folder) {
     fd = openat(r->dirFD,MANIFEST,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
     if (fd < 0 || fstat(fd,&r->marker) || !S_ISREG(r->marker.st_mode) ||
         r->marker.st_nlink != 1 || r->marker.st_size <= 0 ||
-        r->marker.st_size > 256LL*1024*1024) goto fail;
+        r->marker.st_size > 1024LL*1024*1024) goto fail;
     r->size = (size_t)r->marker.st_size;
     r->json = malloc(r->size);
     if (!r->json) goto fail;
@@ -105,61 +108,95 @@ size_t sm_manifest_size(void *token) { return ((Review *)token)->size; }
 size_t sm_count(void *token) { return ((Review *)token)->count; }
 int64_t sm_bytes(void *token) { return ((Review *)token)->total; }
 
+int sm_compact(void *token) {
+    Review *r=token;
+    if(!r || r->reviewed || r->compact)return 0;
+    r->compact=1;
+    return sm_allow(r,"Pages/.DS_Store") && sm_allow(r,"Assets/.DS_Store");
+}
 int sm_allow(void *token, const char *name) {
     Review *r=token;
-    if (!r || r->reviewed || !leaf(name)
-        || strlen(name)>=sizeof(r->members[0].name) || r->length>=MAX_NAMES) return 0;
+    if (!r || !name || r->reviewed || strlen(name)>=sizeof(r->members[0].name)) return 0;
+    int group=-1;
+    if(r->compact && !strncmp(name,"Pages/",6))group=0;
+    if(r->compact && !strncmp(name,"Assets/",7))group=1;
+    if(!leaf(group<0?name:strchr(name,'/')+1))return 0;
     if (r->capacity==r->length) {
         size_t capacity = r->capacity ? 2*r->capacity : 32;
+        if (capacity<=r->capacity || capacity>SIZE_MAX/sizeof(Member)) return 0;
         Member *next = realloc(r->members,capacity*sizeof(Member));
         if (!next) return 0;
         r->members=next; r->capacity=capacity;
     }
     Member *m=&r->members[r->length++];
-    memset(m,0,sizeof(*m)); strcpy(m->name,name);
+    memset(m,0,sizeof(*m)); strcpy(m->name,name); m->group=group;
     return 1;
 }
 
 static int compare_name(const void *a,const void *b) {
     return strcmp(((const Member *)a)->name,((const Member *)b)->name);
 }
+static int child_attached(Review *r, int g) {
+    struct stat s;
+    return r->child[g]>=0 && !fstatat(r->dirFD,groups[g],&s,AT_SYMLINK_NOFOLLOW) &&
+           S_ISDIR(s.st_mode) && identical(&s,&r->childInfo[g]);
+}
 static int scan(Review *r, int verifying) {
-    if (!attached(r)) return 0;
-    int fd=openat(r->dirFD,".",DIR_FLAGS);
-    if (fd<0) return 0;
-    DIR *stream=fdopendir(fd);
-    if (!stream) {close(fd);return 0;}
-    int ok=1, markerSeen=0;
+    if(!attached(r))return 0;
+    int markerSeen=0, seen[2]={0,0};
     size_t count=0;
     int64_t total=0;
-    for (;;) {
-        errno=0;
-        struct dirent *e=readdir(stream);
-        if (!e) { if (errno) ok=0; break; }
-        if (!strcmp(e->d_name,".") || !strcmp(e->d_name,"..")) continue;
-        Member key={0};
-        if (strlen(e->d_name)>=sizeof(key.name)) {ok=0;break;}
-        strcpy(key.name,e->d_name);
-        Member *m=bsearch(&key,r->members,r->length,sizeof(Member),compare_name);
-        struct stat s;
-        if (!m || fstatat(r->dirFD,key.name,&s,AT_SYMLINK_NOFOLLOW) ||
-            !S_ISREG(s.st_mode) || s.st_nlink!=1 || s.st_size<0 ||
-            s.st_size>INT64_MAX-total) {ok=0;break;}
-        if (!strcmp(key.name,MANIFEST)) {
-            if (!same_file(&r->marker,&s)) {ok=0;break;}
-            markerSeen=1;
+    for(int g=-1;g<2;g++) {
+        if(g>=0 && !seen[g]) {
+            if(r->child[g]>=0)return 0;
+            continue;
         }
-        if (verifying) {
-            if (!m->present || !same_file(&m->atReview,&s)) {ok=0;break;}
-        } else {
-            m->atReview=s; m->present=1;
+        int base=g<0?r->dirFD:r->child[g];
+        int fd=openat(base,".",DIR_FLAGS);
+        if(fd<0)return 0;
+        DIR *stream=fdopendir(fd);
+        if(!stream){close(fd);return 0;}
+        int ok=1;
+        for(;;) {
+            errno=0;
+            struct dirent *e=readdir(stream);
+            if(!e){if(errno)ok=0;break;}
+            const char *name=e->d_name;
+            if(!strcmp(name,".")||!strcmp(name,".."))continue;
+            if(g<0 && r->compact && (!strcmp(name,"Pages")||!strcmp(name,"Assets"))) {
+                int k=!strcmp(name,"Pages")?0:1;
+                if(!verifying){
+                    r->child[k]=openat(base,name,DIR_FLAGS);
+                    if(r->child[k]<0 || fstat(r->child[k],&r->childInfo[k]) ||
+                       r->childInfo[k].st_dev!=r->dir.st_dev){ok=0;break;}
+                }
+                if(!child_attached(r,k)){ok=0;break;}
+                seen[k]=1;
+                continue;
+            }
+            Member key={0};
+            if(strlen(name)+8>=sizeof(key.name)){ok=0;break;}
+            if(g>=0){strcpy(key.name,groups[g]);strcat(key.name,"/");}
+            strcat(key.name,name);
+            Member *m=bsearch(&key,r->members,r->length,sizeof(Member),compare_name);
+            struct stat s;
+            if(!m || m->group!=g || fstatat(base,name,&s,AT_SYMLINK_NOFOLLOW) ||
+               !S_ISREG(s.st_mode) || s.st_nlink!=1 || s.st_size<0 || s.st_size>INT64_MAX-total){ok=0;break;}
+            if(g<0 && !strcmp(key.name,MANIFEST)){
+                if(!same_file(&r->marker,&s)){ok=0;break;}
+                markerSeen=1;
+            }
+            if(verifying){
+                if(!m->present||!same_file(&m->atReview,&s)){ok=0;break;}
+            } else {m->atReview=s; m->present=1;}
+            count++;total+=s.st_size;
         }
-        count++; total+=s.st_size;
+        if(closedir(stream))ok=0;
+        if(!ok)return 0;
     }
-    if (closedir(stream)) ok=0;
-    if (!ok || !markerSeen) return 0;
-    if (verifying) return count==r->count && total==r->total;
-    r->count=count; r->total=total;
+    if(!markerSeen)return 0;
+    if(verifying)return count==r->count && total==r->total;
+    r->count=count;r->total=total;
     return 1;
 }
 int sm_review(void *token) {
@@ -184,12 +221,19 @@ int sm_delete_confirmed(void *token) {
     r->used=1;
     /* Remove the resume marker last, so a partial cleanup is retryable. */
     for (int last=0;last<=1;last++) {
+        if(last)for(int g=0;g<2;g++){
+            if(r->child[g]>=0 && (!attached(r)||!child_attached(r,g)||
+               unlinkat(r->dirFD,groups[g],AT_REMOVEDIR)))return 0;
+        }
         for (size_t i=0;i<r->length;i++) {
             Member *m=&r->members[i];
             if (!m->present || (!strcmp(m->name,MANIFEST))!=last) continue;
             struct stat s;
-            if (!attached(r) || fstatat(r->dirFD,m->name,&s,AT_SYMLINK_NOFOLLOW) ||
-                !same_file(&m->atReview,&s) || unlinkat(r->dirFD,m->name,0)) return 0;
+            int g=m->group;
+            int base=g<0?r->dirFD:r->child[g];
+            const char *leafname=g<0?m->name:strchr(m->name,'/')+1;
+            if (!attached(r) || (g>=0&&!child_attached(r,g)) || fstatat(base,leafname,&s,AT_SYMLINK_NOFOLLOW) ||
+                !same_file(&m->atReview,&s) || unlinkat(base,leafname,0)) return 0;
         }
     }
     if (!attached(r) || unlinkat(r->parentFD,r->folder,AT_REMOVEDIR)) return 0;

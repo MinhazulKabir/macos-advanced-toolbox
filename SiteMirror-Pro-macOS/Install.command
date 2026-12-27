@@ -25,7 +25,7 @@ app="$stage/SiteMirror.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$src/Info.plist" "$app/Contents/"
 cp "$res/AppIcon.icns" "$res/Archive.js" "$app/Contents/Resources/"
-printf 'Compiling SiteMirror Pro 3.2 for %s…\n' "$arch"
+printf 'Compiling SiteMirror Pro 3.3 for %s…\n' "$arch"
 xcrun --sdk macosx clang -std=c11 -Os -isysroot "$sdk" -target "$arch-apple-macosx14.0" -c "$res/ArchiveFiles.c" -o "$stage/ArchiveFiles.o"
 xcrun --sdk macosx swiftc -import-objc-header "$res/ArchiveFiles.h" -swift-version 5 -parse-as-library -Osize -whole-module-optimization \
   -sdk "$sdk" -target "$arch-apple-macosx14.0" -Xlinker -dead_strip \

@@ -43,8 +43,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 820),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
-        window.title = "SiteMirror Pro 3.2"
-        window.minSize = NSSize(width: 980, height: 690)
+        window.title = "SiteMirror Pro 3.3"
+        window.minSize = NSSize(width: 1090, height: 690)
         window.contentViewController = vc
         window.center(); window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -56,6 +56,7 @@ final class MainViewController: NSViewController, WKNavigationDelegate {
     private var browser: WKWebView!
     private let stack = NSStackView()
     private let address = NSTextField(string: "")
+    private let full = NSButton(checkboxWithTitle:"Full site",target:nil,action:nil)
     private let pageLimit = NSTextField(string: "1000")
     private let depthLimit = NSTextField(string: "8")
     private let delayField = NSTextField(string: "200")
@@ -89,7 +90,7 @@ final class MainViewController: NSViewController, WKNavigationDelegate {
             stack.topAnchor.constraint(equalTo: view.topAnchor, constant: 14),
             stack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -14)])
         let header = NSStackView(); header.orientation = .horizontal; header.alignment = .centerY
-        let title = NSTextField(labelWithString: "SiteMirror Pro 3.2")
+        let title = NSTextField(labelWithString: "SiteMirror Pro 3.3")
         title.font = .boldSystemFont(ofSize: 23)
         let sub = NSTextField(labelWithString: "Native website mirroring · authenticated browser · resumable archive")
         sub.textColor = .secondaryLabelColor
@@ -139,6 +140,13 @@ final class MainViewController: NSViewController, WKNavigationDelegate {
         extras.addArrangedSubview(deleteButton)
         stack.addArrangedSubview(extras)
         let settings = NSStackView(); settings.orientation = .horizontal; settings.alignment = .centerY; settings.spacing = 7
+        full.state = .on
+        full.target = self
+        full.action = #selector(modeChanged)
+        full.toolTip = "Follow all reachable links within the starting origin. Turn off to set page and depth limits."
+        settings.addArrangedSubview(full)
+        modeChanged()
+        folder.widthAnchor.constraint(lessThanOrEqualToConstant:155).isActive = true
         addSetting("Pages", pageLimit, width: 65, to: settings)
         addSetting("Depth", depthLimit, width: 48, to: settings)
         addSetting("Delay ms", delayField, width: 58, to: settings)
@@ -157,7 +165,7 @@ final class MainViewController: NSViewController, WKNavigationDelegate {
         for row in [header,nav,browser!,extras,progress,status,scroll] as [NSView] {
             row.widthAnchor.constraint(equalTo:stack.widthAnchor).isActive = true
         }
-        controls = [back,forward,address,openSite,clear,pageLimit,depthLimit,delayField,cdns,fresh,folder,start,deleteButton]
+        controls = [back,forward,address,openSite,clear,pageLimit,depthLimit,delayField,cdns,fresh,folder,start,deleteButton,full]
         progress.isIndeterminate = false
         status.lineBreakMode = .byTruncatingMiddle
         log.isVerticallyResizable = true
@@ -270,7 +278,7 @@ final class MainViewController: NSViewController, WKNavigationDelegate {
             defer {
                 deleting = false
                 controls.forEach { $0.isEnabled = true }
-                start.isEnabled = ready
+                modeChanged(); start.isEnabled = ready
                 showFiles.isEnabled = lastFolder != nil
             }
             do {
@@ -342,12 +350,23 @@ final class MainViewController: NSViewController, WKNavigationDelegate {
             }
         }
     }
+    @objc private func modeChanged() {
+        pageLimit.isEnabled = full.state != .on
+        depthLimit.isEnabled = full.state != .on
+        if full.state == .on {
+            pageLimit.stringValue = "All"
+            depthLimit.stringValue = "All"
+        } else if pageLimit.stringValue == "All" {
+            pageLimit.stringValue = "1000"; depthLimit.stringValue = "8"
+        }
+    }
     @objc private func startArchive() {
         guard job == nil, !deleting, ready, !browser.isLoading, let url = browser.url, let root = cleanURL(url) else {
             writeLog("Wait for the page to load."); return
         }
-        guard let pages = Int(pageLimit.stringValue), (1...5000).contains(pages),
-              let depth = Int(depthLimit.stringValue), (0...30).contains(depth),
+        let unlimited = full.state == .on
+        guard let pages = Int(unlimited ? "0" : pageLimit.stringValue), unlimited || (1...5000).contains(pages),
+              let depth = Int(unlimited ? "-1" : depthLimit.stringValue), unlimited || (0...30).contains(depth),
               let delay = Int(delayField.stringValue), (200...60000).contains(delay) else {
             writeLog("Use 1–5000 pages, depth 0–30 and a delay of 200–60000 ms."); return
         }
@@ -360,7 +379,7 @@ final class MainViewController: NSViewController, WKNavigationDelegate {
         let opts = ArchiveOptions(root:root,pages:pages,depth:depth,delay:delay,cdns:hosts)
         let alert = NSAlert()
         alert.messageText = "Archive \(root.host ?? "this site")?"
-        alert.informativeText = "Only archive content you can copy. Signed-in pages and URLs may contain private data. The archive is stored unencrypted. Use a separate folder for each account. Depth 0 saves only this page and its assets."
+        alert.informativeText = "Only copy permitted content. Signed-in pages and URLs are stored unencrypted. Use separate folders for different accounts. Full site follows reachable links without page or depth limits and may fill the disk. Use Depth 0 for account pages."
         alert.addButton(withTitle:"Archive"); alert.addButton(withTitle:"Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         do {
@@ -380,7 +399,7 @@ final class MainViewController: NSViewController, WKNavigationDelegate {
             job = Task { [self] in
                 defer {
                     job = nil; engine = nil; controls.forEach { $0.isEnabled = true }
-                    start.isEnabled = ready; pause.isEnabled = false; stop.isEnabled = false; pause.title = "Pause"
+                    modeChanged(); start.isEnabled = ready; pause.isEnabled = false; stop.isEnabled = false; pause.title = "Pause"
                 }
                 do {
                     let message = try await worker.run()

@@ -2,13 +2,31 @@ import Foundation
 
 // Read the same checkpoint used by 3.1 and 3.2. Never take a path to remove
 // from a web page or from an arbitrary folder selected as a download parent.
+func safeArchiveName(_ path:String,index:Int,compact:Bool) -> Bool {
+    if index==0 { return path=="index.html" }
+    if !compact {
+        let ext=(path as NSString).pathExtension
+        return path=="p\(index).html" || (path=="r\(index)."+ext && (1...6).contains(ext.utf8.count) &&
+            ext.utf8.allSatisfy({ (48...57).contains($0) || (97...122).contains($0) }))
+    }
+    let prefix=path.hasPrefix("Pages/") ? "Pages/p\(index)-" : "Assets/a\(index)-"
+    guard path.hasPrefix(prefix), !path.hasPrefix("Pages/") || path.hasSuffix(".html") else { return false }
+    let rest=path.dropFirst(prefix.count).split(separator:".",omittingEmptySubsequences:false)
+    guard rest.count==2,(1...36).contains(rest[0].utf8.count),(1...12).contains(rest[1].utf8.count) else {return false}
+    func valid(_ c:UInt8)->Bool { (48...57).contains(c) || (97...122).contains(c) }
+    return rest[0].utf8.allSatisfy { valid($0) || $0==45 || $0==95 } && rest[1].utf8.allSatisfy { valid($0) }
+}
+
 private struct ArchiveRecord: Decodable {
     struct Item: Decodable {
         let url: String
         let depth: Int
         let page: Bool
         let file: String
+        let stored: String?
+        let alias: Int?
     }
+    let layout: Int?
     let id: String
     let items: [Item]
     let skipped: Int
@@ -33,7 +51,7 @@ final class DeletionReview: @unchecked Sendable {
     init(_ folder: URL) throws {
         let name = folder.lastPathComponent
         let parent = folder.deletingLastPathComponent().resolvingSymlinksInPath()
-        let invalid = DeleteIssue("Select an original SiteMirror 3.1 or 3.2 archive folder with a valid checkpoint.\n\n" + folder.path)
+        let invalid = DeleteIssue("Select an original SiteMirror 3.1, 3.2 or 3.3 archive folder with a valid checkpoint.\n\n" + folder.path)
         guard folder.isFileURL, name.hasPrefix("SiteMirror-"),
               let token = sm_begin(parent.path, name) else { throw invalid }
         var owned = false
@@ -42,7 +60,7 @@ final class DeletionReview: @unchecked Sendable {
         let data = Data(bytes:raw, count:sm_manifest_size(token))
         guard let record = try? JSONDecoder().decode(ArchiveRecord.self,from:data),
               record.id.utf8.count == 20, record.id.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
-              (1...20000).contains(record.items.count), record.skipped >= 0,
+              !record.items.isEmpty, record.skipped >= 0,
               let first = record.items.first, first.page, first.depth == 0,
               let root = URL(string:first.url), ["https","http"].contains(root.scheme ?? ""),
               let site = root.host, !site.isEmpty else { throw invalid }
@@ -50,13 +68,16 @@ final class DeletionReview: @unchecked Sendable {
         let isPrevious = name.hasPrefix(oldPrefix) && UUID(uuidString:String(name.dropFirst(oldPrefix.count))) != nil
         guard name == "SiteMirror-" + record.id || isPrevious else { throw invalid }
 
+        let compact = record.layout==33
+        guard record.layout==nil || compact else { throw invalid }
+        if compact && sm_compact(token) != 1 { throw invalid }
         for (i,item) in record.items.enumerated() {
-            let ext = (item.file as NSString).pathExtension
-            let expected = i == 0 ? "index.html" : (item.page ? "p\(i).html" : "r\(i)." + ext)
-            guard item.file == expected, (0...30).contains(item.depth),
-                  (1...6).contains(ext.utf8.count),
-                  ext.utf8.allSatisfy({ (48...57).contains($0) || (97...122).contains($0) }),
-                  sm_allow(token,item.file) == 1 else { throw invalid }
+            let path=item.stored ?? item.file
+            guard safeArchiveName(item.file,index:i,compact:compact),
+                  safeArchiveName(path,index:i,compact:compact),item.depth>=0 else { throw invalid }
+            if let alias=item.alias {
+                guard compact, alias>=0, alias<record.items.count, alias != i, record.items[alias].alias==nil else { throw invalid }
+            } else if sm_allow(token,path) != 1 { throw invalid }
         }
         guard sm_review(token) == 1 else {
             throw DeleteIssue("Cannot verify every file. Move any unrelated files, folders or links out of the archive and check permissions.\n\n" + folder.path)
