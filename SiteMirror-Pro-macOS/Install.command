@@ -13,7 +13,7 @@ case "$arch" in arm64|x86_64) ;; *) fail "Unsupported architecture $arch" ;; esa
 src="$PWD/SiteMirror.app/Contents"
 res="$src/Resources"
 plutil -lint "$src/Info.plist"
-for file in AppIcon.icns SiteMirror.swift MirrorEngine.swift Archive.js; do
+for file in AppIcon.icns SiteMirror.swift MirrorEngine.swift ArchiveDelete.swift ArchiveFiles.c ArchiveFiles.h Archive.js; do
   [[ -s "$res/$file" ]] || fail "Missing $file. Extract the entire ZIP."
 done
 base="$HOME/Applications"
@@ -25,16 +25,19 @@ app="$stage/SiteMirror.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$src/Info.plist" "$app/Contents/"
 cp "$res/AppIcon.icns" "$res/Archive.js" "$app/Contents/Resources/"
-printf 'Compiling SiteMirror Pro 3.1 for %s…\n' "$arch"
-xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -Osize -whole-module-optimization \
+printf 'Compiling SiteMirror Pro 3.2 for %s…\n' "$arch"
+xcrun --sdk macosx clang -std=c11 -Os -isysroot "$sdk" -target "$arch-apple-macosx14.0" -c "$res/ArchiveFiles.c" -o "$stage/ArchiveFiles.o"
+xcrun --sdk macosx swiftc -import-objc-header "$res/ArchiveFiles.h" -swift-version 5 -parse-as-library -Osize -whole-module-optimization \
   -sdk "$sdk" -target "$arch-apple-macosx14.0" -Xlinker -dead_strip \
   -framework AppKit -framework WebKit -framework Foundation -framework CryptoKit \
-  "$res/SiteMirror.swift" "$res/MirrorEngine.swift" -o "$app/Contents/MacOS/SiteMirror"
+  "$res/SiteMirror.swift" "$res/MirrorEngine.swift" "$res/ArchiveDelete.swift" "$stage/ArchiveFiles.o" -o "$app/Contents/MacOS/SiteMirror"
 chmod 755 "$app/Contents/MacOS/SiteMirror"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 if [[ "${1:-}" == "--check" ]]; then
-  echo 'Local compile and signature check passed. No app installed.'
+  xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -sdk "$sdk" -target "$arch-apple-macosx14.0" -import-objc-header "$res/ArchiveFiles.h" "$res/ArchiveDelete.swift" "$res/DeletionTests.swift" "$stage/ArchiveFiles.o" -o "$stage/DeletionTests"
+  "$stage/DeletionTests"
+  echo 'Local compile, deletion tests and signature check passed. No app installed.' 
   exit 0
 fi
 backup=""

@@ -151,7 +151,7 @@ final class MirrorEngine {
         guard options.allows(u,page:page) else { throw ArchiveError("Out of scope.") }
         let client = sameOrigin(u,options.root) ? site : external
         var request = URLRequest(url:u)
-        request.setValue("SiteMirrorPro/3.1 (macOS archiver)",forHTTPHeaderField:"User-Agent")
+        request.setValue("SiteMirrorPro/3.2 (macOS archiver)",forHTTPHeaderField:"User-Agent")
         let (temp,response) = try await client.download(for:request)
         defer { try? fm.removeItem(at:temp) }
         guard let http = response as? HTTPURLResponse, let final = http.url, sameOrigin(u,final),
@@ -239,7 +239,7 @@ final class MirrorEngine {
         let failures = state.items.filter { $0.bytes == nil }.map { $0.file }
         let size = saved.reduce(Int64(0)) { $0 + Int64($1.bytes ?? 0) }
         let summary = "\(pages) pages • \(saved.count-pages) assets • \(failures.count) failed • \(state.skipped) references skipped"
-        let report = "SiteMirror Pro 3.1\n\(summary)\n\(size) bytes saved\nFailed files\n" + failures.joined(separator:"\n")
+        let report = "SiteMirror Pro 3.2\n\(summary)\n\(size) bytes saved\nFailed files\n" + failures.joined(separator:"\n")
         try Data(report.utf8).write(to:directory.appendingPathComponent("ARCHIVE-REPORT.txt"),options:.atomic)
         onUpdate?(1,summary)
         return summary

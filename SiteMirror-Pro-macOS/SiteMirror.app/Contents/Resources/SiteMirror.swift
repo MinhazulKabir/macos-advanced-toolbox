@@ -43,7 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 820),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
-        window.title = "SiteMirror Pro 3.1"
+        window.title = "SiteMirror Pro 3.2"
         window.minSize = NSSize(width: 980, height: 690)
         window.contentViewController = vc
         window.center(); window.makeKeyAndOrderFront(nil)
@@ -75,6 +75,8 @@ final class MainViewController: NSViewController, WKNavigationDelegate {
     private let fresh = NSButton(checkboxWithTitle:"New archive",target:nil,action:nil)
     private let showFiles = NSButton(title:"Show files",target:nil,action:nil)
     private let clear = NSButton(title:"Clear session",target:nil,action:nil)
+    private let deleteButton = NSButton(title:"Delete archives…",target:nil,action:nil)
+    private var deleting = false
     private var controls = [NSControl]()
 
     override func loadView() {
@@ -87,7 +89,7 @@ final class MainViewController: NSViewController, WKNavigationDelegate {
             stack.topAnchor.constraint(equalTo: view.topAnchor, constant: 14),
             stack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -14)])
         let header = NSStackView(); header.orientation = .horizontal; header.alignment = .centerY
-        let title = NSTextField(labelWithString: "SiteMirror Pro 3.1")
+        let title = NSTextField(labelWithString: "SiteMirror Pro 3.2")
         title.font = .boldSystemFont(ofSize: 23)
         let sub = NSTextField(labelWithString: "Native website mirroring · authenticated browser · resumable archive")
         sub.textColor = .secondaryLabelColor
@@ -129,6 +131,12 @@ final class MainViewController: NSViewController, WKNavigationDelegate {
         showFiles.target = self; showFiles.action = #selector(reveal)
         showFiles.isEnabled = false
         extras.addArrangedSubview(showFiles)
+        deleteButton.target = self
+        deleteButton.action = #selector(chooseArchivesToDelete)
+        deleteButton.toolTip = "Review one or more local SiteMirror archives for permanent deletion"
+        deleteButton.image = NSImage(systemSymbolName:"trash",accessibilityDescription:"Delete archives")
+        deleteButton.imagePosition = .imageLeading
+        extras.addArrangedSubview(deleteButton)
         stack.addArrangedSubview(extras)
         let settings = NSStackView(); settings.orientation = .horizontal; settings.alignment = .centerY; settings.spacing = 7
         addSetting("Pages", pageLimit, width: 65, to: settings)
@@ -149,7 +157,7 @@ final class MainViewController: NSViewController, WKNavigationDelegate {
         for row in [header,nav,browser!,extras,progress,status,scroll] as [NSView] {
             row.widthAnchor.constraint(equalTo:stack.widthAnchor).isActive = true
         }
-        controls = [back,forward,address,openSite,clear,pageLimit,depthLimit,delayField,cdns,fresh,folder,start]
+        controls = [back,forward,address,openSite,clear,pageLimit,depthLimit,delayField,cdns,fresh,folder,start,deleteButton]
         progress.isIndeterminate = false
         status.lineBreakMode = .byTruncatingMiddle
         log.isVerticallyResizable = true
@@ -172,13 +180,13 @@ final class MainViewController: NSViewController, WKNavigationDelegate {
     private func navigate(_ raw: String) {
         let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let value = s.contains("://") ? s : "https://" + s
-        guard job == nil, let u = URL(string:value), cleanURL(u) != nil else {
+        guard job == nil, !deleting, let u = URL(string:value), cleanURL(u) != nil else {
             writeLog("Enter a valid HTTPS URL without a username or password."); return
         }
         ready = false; start.isEnabled = false; address.stringValue = u.absoluteString; browser.load(URLRequest(url: u))
     }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard job == nil, let u = webView.url, cleanURL(u) != nil else { return }
+        guard job == nil, !deleting, let u = webView.url, cleanURL(u) != nil else { return }
         address.stringValue = u.absoluteString
         ready = true; start.isEnabled = true
         status.stringValue = "Ready • " + (u.host ?? "")
@@ -195,7 +203,7 @@ final class MainViewController: NSViewController, WKNavigationDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         if action.targetFrame?.isMainFrame == true {
-            guard job == nil, let u = action.request.url, cleanURL(u) != nil || u.absoluteString == "about:blank"
+            guard job == nil, !deleting, let u = action.request.url, cleanURL(u) != nil || u.absoluteString == "about:blank"
             else { decisionHandler(.cancel); return }
         }
         decisionHandler(.allow)
@@ -239,8 +247,103 @@ final class MainViewController: NSViewController, WKNavigationDelegate {
     @objc private func reveal() {
         if let folder = lastFolder { NSWorkspace.shared.open(folder) }
     }
+    @objc private func chooseArchivesToDelete() {
+        guard job == nil, !deleting else { return }
+        let panel = NSOpenPanel()
+        panel.title = "Choose local SiteMirror archives"
+        panel.message = "Select the SiteMirror-… folders themselves. Hold ⌘ to include previous copies."
+        panel.prompt = "Review"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = false
+        panel.resolvesAliases = false
+        panel.allowsMultipleSelection = true
+        panel.directoryURL = lastFolder?.deletingLastPathComponent() ?? destination
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+        let chosen = panel.urls
+        let prior = status.stringValue
+        deleting = true
+        controls.forEach { $0.isEnabled = false }
+        showFiles.isEnabled = false
+        status.stringValue = "Checking the selected archives…"
+        Task { @MainActor [self] in
+            defer {
+                deleting = false
+                controls.forEach { $0.isEnabled = true }
+                start.isEnabled = ready
+                showFiles.isEnabled = lastFolder != nil
+            }
+            do {
+                let reviews = try await Task.detached(priority:.userInitiated) {
+                    try DeletionReview.prepare(chosen)
+                }.value
+                let ask = NSAlert()
+                ask.alertStyle = .critical
+                ask.messageText = reviews.count == 1 ? "Permanently delete this archive?" : "Permanently delete \(reviews.count) archives?"
+                let total = reviews.reduce(0) { $0 + $1.count }
+                let size = reviews.reduce(Int64(0)) { min(Int64.max - $0, $1.bytes) + $0 }
+                let amount = ByteCountFormatter.string(fromByteCount:size,countStyle:.file)
+                ask.informativeText = "\(total) files • \(amount)\nAll files in the listed folders, including reports and resume data, will be removed without using Trash. This cannot be undone here. Other copies are outside this operation."
+                let box = NSView(frame:NSRect(x:0,y:0,width:450,height:170))
+                let scroll = NSScrollView(frame:NSRect(x:0,y:34,width:450,height:136))
+                scroll.borderType = .bezelBorder
+                scroll.hasVerticalScroller = true
+                let text = NSTextView(frame:NSRect(x:0,y:0,width:420,height:135))
+                text.isEditable = false
+                text.isVerticallyResizable = true
+                text.textContainer?.widthTracksTextView = true
+                text.autoresizingMask = [.width]
+                text.font = .systemFont(ofSize:12)
+                text.string = reviews.map { item in
+                    "\(item.host)  •  \(item.count) files\n\(item.folder.path)"
+                }.joined(separator:"\n\n")
+                scroll.documentView = text
+                box.addSubview(scroll)
+                let session = NSButton(checkboxWithTitle:"Also clear the current in-app browser session",target:nil,action:nil)
+                session.frame = NSRect(x:0,y:2,width:450,height:24)
+                session.state = .off
+                box.addSubview(session)
+                ask.accessoryView = box
+                let cancel = ask.addButton(withTitle:"Cancel")
+                cancel.keyEquivalent = "\r"
+                let confirm = ask.addButton(withTitle:"Delete permanently")
+                confirm.hasDestructiveAction = true
+                confirm.keyEquivalent = ""
+                guard ask.runModal() == .alertSecondButtonReturn else {
+                    status.stringValue = prior
+                    return
+                }
+                status.stringValue = "Deleting and checking the selected archives…"
+                let done = await Task.detached(priority:.userInitiated) {
+                    DeletionReview.removeConfirmed(reviews)
+                }.value
+                if let last = lastFolder, done.contains(where: { $0.path == last.resolvingSymlinksInPath().path || $0.path == last.path }) {
+                    lastFolder = nil
+                    progress.doubleValue = 0
+                    log.string = ""
+                }
+                if session.state == .on { clearSession() }
+                if done.count == reviews.count {
+                    status.stringValue = "Deleted and verified • \(done.count) archives • \(total) files"
+                } else {
+                    let pending = reviews.dropFirst(done.count).map { $0.folder.path }.joined(separator:"\n")
+                    status.stringValue = "Verified \(done.count) of \(reviews.count) deletions"
+                    let alert = NSAlert()
+                    alert.messageText = "Deletion incomplete"
+                    alert.informativeText = "These folders changed or could not be fully removed. Some files may already be gone. Check permissions and review the folders again.\n\n" + pending
+                    alert.runModal()
+                }
+            } catch {
+                status.stringValue = "No archives deleted"
+                let alert = NSAlert()
+                alert.messageText = "Cannot delete this selection"
+                alert.informativeText = error.localizedDescription
+                alert.runModal()
+            }
+        }
+    }
     @objc private func startArchive() {
-        guard job == nil, ready, !browser.isLoading, let url = browser.url, let root = cleanURL(url) else {
+        guard job == nil, !deleting, ready, !browser.isLoading, let url = browser.url, let root = cleanURL(url) else {
             writeLog("Wait for the page to load."); return
         }
         guard let pages = Int(pageLimit.stringValue), (1...5000).contains(pages),
